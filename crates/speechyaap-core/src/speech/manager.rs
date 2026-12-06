@@ -1,0 +1,568 @@
+//! Speech queue running on a dedicated thread (NVDA's `speech.manager`).
+//!
+//! The UI/event thread never waits for the synthesizer: it posts messages and
+//! continues. That gives a fixed, tiny latency between an accessibility event
+//! and the synth call, independent of how slow the engine is.
+
+use super::Synth;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Priority {
+    /// Interrupts the current utterance, keeps the rest of the queue.
+    Now,
+    /// Spoken after the current utterance, ahead of the queue.
+    Next,
+    Normal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpeechMode {
+    #[default]
+    Talk,
+    Beeps,
+    OnDemand,
+    Off,
+}
+
+impl SpeechMode {
+    pub fn next(self) -> Self {
+        match self {
+            SpeechMode::Talk => SpeechMode::Beeps,
+            SpeechMode::Beeps => SpeechMode::OnDemand,
+            SpeechMode::OnDemand => SpeechMode::Off,
+            SpeechMode::Off => SpeechMode::Talk,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            SpeechMode::Talk => "talk",
+            SpeechMode::Beeps => "beeps",
+            SpeechMode::OnDemand => "on-demand",
+            SpeechMode::Off => "off",
+        }
+    }
+}
+
+type SynthAction = Box<dyn FnOnce(&mut dyn Synth) + Send>;
+pub type SpeechObserver = Box<dyn Fn(&str) + Send>;
+
+enum Msg {
+    Speak { text: String, prio: Priority, tag: usize, lang: String },
+    Cancel,
+    Pause(bool),
+    Rate(u8),
+    Pitch(u8),
+    Volume(u8),
+    Voice(String),
+    With(SynthAction),
+    Replace(Box<dyn Synth>),
+    Shutdown,
+}
+
+const HISTORY_CAP: usize = 500;
+
+pub struct SpeechManager {
+    tx: mpsc::Sender<Msg>,
+    idle: Arc<AtomicBool>,
+    /// Tag of the utterance being spoken (say-all progress tracking).
+    current_tag: Arc<AtomicUsize>,
+    mode: Mutex<SpeechMode>,
+    history: Mutex<VecDeque<String>>,
+    history_pos: Mutex<Option<usize>>,
+    /// Called for every utterance (speech viewer, braille flash messages).
+    pub observer: Mutex<Option<SpeechObserver>>,
+    /// Automatic language switching: the user's language ("en"), or None
+    /// when switching is off.
+    language: Mutex<Option<String>>,
+    pub beep: Mutex<Option<Box<dyn Fn() + Send>>>,
+    handle: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+impl SpeechManager {
+    pub fn new(synth: Box<dyn Synth>) -> Self {
+        let (tx, rx) = mpsc::channel::<Msg>();
+        let idle = Arc::new(AtomicBool::new(true));
+        let current_tag = Arc::new(AtomicUsize::new(0));
+        let (idle2, tag2) = (idle.clone(), current_tag.clone());
+        let handle = thread::Builder::new()
+            .name("speech".into())
+            .spawn(move || run(synth, rx, idle2, tag2))
+            .expect("spawn speech thread");
+        SpeechManager {
+            tx,
+            idle,
+            current_tag,
+            mode: Mutex::new(SpeechMode::Talk),
+            history: Mutex::new(VecDeque::with_capacity(64)),
+            history_pos: Mutex::new(None),
+            observer: Mutex::new(None),
+            language: Mutex::new(None),
+            beep: Mutex::new(None),
+            handle: Mutex::new(Some(handle)),
+        }
+    }
+
+    /// Turn automatic language switching on (with the user's language) or
+    /// off (None).
+    pub fn set_auto_language(&self, own: Option<String>) {
+        *self.language.lock().unwrap() = own;
+    }
+
+    pub fn mode(&self) -> SpeechMode {
+        *self.mode.lock().unwrap()
+    }
+    pub fn set_mode(&self, m: SpeechMode) {
+        *self.mode.lock().unwrap() = m;
+    }
+
+    fn record(&self, text: &str) {
+        let mut h = self.history.lock().unwrap();
+        if h.back().map(|s| s.as_str()) != Some(text) {
+            if h.len() == HISTORY_CAP {
+                h.pop_front();
+            }
+            h.push_back(text.to_string());
+        }
+        *self.history_pos.lock().unwrap() = None;
+        if let Some(obs) = self.observer.lock().unwrap().as_ref() {
+            obs(text);
+        }
+    }
+
+    /// Speak with a priority. Returns immediately.
+    pub fn speak(&self, text: impl Into<String>, prio: Priority) {
+        self.speak_tagged(text, prio, 0, false);
+    }
+
+    /// Speak even in on-demand mode (explicit user queries such as speechyaap+f12).
+    pub fn speak_on_demand(&self, text: impl Into<String>) {
+        if self.mode() == SpeechMode::Off {
+            return;
+        }
+        self.cancel();
+        self.speak_tagged(text, Priority::Now, 0, true);
+    }
+
+    /// Speak interrupting everything (focus changes).
+    pub fn speak_interrupt(&self, text: impl Into<String>) {
+        self.cancel();
+        self.speak(text, Priority::Normal);
+    }
+
+    pub fn speak_tagged(&self, text: impl Into<String>, prio: Priority, tag: usize, on_demand: bool) {
+        let text = text.into();
+        if text.trim().is_empty() {
+            return;
+        }
+        match self.mode() {
+            SpeechMode::Off => return,
+            SpeechMode::OnDemand if !on_demand => return,
+            SpeechMode::Beeps if !on_demand => {
+                if let Some(b) = self.beep.lock().unwrap().as_ref() {
+                    b();
+                }
+                return;
+            }
+            _ => {}
+        }
+        self.record(&text);
+        self.idle.store(false, Ordering::SeqCst);
+        let own = self.language.lock().unwrap().clone();
+        let runs = match &own {
+            Some(own) => super::lang::detect(&text, own)
+                .into_iter()
+                .map(|r| (r.text, if r.lang == *own { String::new() } else { r.lang }))
+                .collect::<Vec<_>>(),
+            None => vec![(text, String::new())],
+        };
+        // "Now" pushes to the front of the queue, so send its runs last first.
+        let runs: Vec<_> = if prio == Priority::Now || prio == Priority::Next { runs.into_iter().rev().collect() } else { runs };
+        for (text, lang) in runs {
+            let _ = self.tx.send(Msg::Speak { text, prio, tag, lang });
+        }
+    }
+
+    pub fn cancel(&self) {
+        let _ = self.tx.send(Msg::Cancel);
+    }
+    pub fn pause(&self, paused: bool) {
+        let _ = self.tx.send(Msg::Pause(paused));
+    }
+    pub fn set_rate(&self, v: u8) {
+        let _ = self.tx.send(Msg::Rate(v.min(100)));
+    }
+    pub fn set_pitch(&self, v: u8) {
+        let _ = self.tx.send(Msg::Pitch(v.min(100)));
+    }
+    pub fn set_volume(&self, v: u8) {
+        let _ = self.tx.send(Msg::Volume(v.min(100)));
+    }
+    /// Engine-specific voice shaping (see `Synth::set_param`).
+    pub fn set_param(&self, name: &'static str, v: u8) {
+        let v = v.min(100);
+        let _ = self.tx.send(Msg::With(Box::new(move |s| s.set_param(name, v))));
+    }
+    pub fn set_voice(&self, id: impl Into<String>) {
+        let _ = self.tx.send(Msg::Voice(id.into()));
+    }
+    pub fn replace_synth(&self, s: Box<dyn Synth>) {
+        let _ = self.tx.send(Msg::Replace(s));
+    }
+
+    /// Run a closure on the speech thread with the synth (voice listing etc.).
+    pub fn with_synth<R: Send + 'static>(&self, f: impl FnOnce(&mut dyn Synth) -> R + Send + 'static) -> Option<R> {
+        let (rtx, rrx) = mpsc::channel();
+        let _ = self.tx.send(Msg::With(Box::new(move |s| {
+            let _ = rtx.send(f(s));
+        })));
+        rrx.recv_timeout(Duration::from_secs(3)).ok()
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.idle.load(Ordering::SeqCst)
+    }
+    pub fn current_tag(&self) -> usize {
+        self.current_tag.load(Ordering::SeqCst)
+    }
+
+    /// Block until the queue drains (tests and say-all).
+    pub fn wait_idle(&self, timeout: Duration) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < timeout {
+            if self.is_idle() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    // --- Speech history (Speechyaap addition: NVDA has no built-in history review)
+
+    pub fn history_step(&self, back: bool) -> Option<String> {
+        let h = self.history.lock().unwrap();
+        if h.is_empty() {
+            return None;
+        }
+        let mut pos = self.history_pos.lock().unwrap();
+        let last = h.len() - 1;
+        let p = match (*pos, back) {
+            (None, _) => last,
+            (Some(p), true) => p.saturating_sub(1),
+            (Some(p), false) => (p + 1).min(last),
+        };
+        *pos = Some(p);
+        h.get(p).cloned()
+    }
+
+    pub fn last_spoken(&self) -> Option<String> {
+        self.history.lock().unwrap().back().cloned()
+    }
+
+    /// Speak a history entry without adding it to history.
+    pub fn speak_history_entry(&self, text: &str) {
+        self.cancel();
+        self.idle.store(false, Ordering::SeqCst);
+        let _ = self.tx.send(Msg::Speak { text: text.to_string(), prio: Priority::Now, tag: 0, lang: String::new() });
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.tx.send(Msg::Shutdown);
+        if let Some(h) = self.handle.lock().unwrap().take() {
+            let _ = h.join();
+        }
+    }
+}
+
+impl Drop for SpeechManager {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Msg::Shutdown);
+    }
+}
+
+fn run(mut synth: Box<dyn Synth>, rx: mpsc::Receiver<Msg>, idle: Arc<AtomicBool>, tag: Arc<AtomicUsize>) {
+    let mut queue: VecDeque<(String, usize, String)> = VecDeque::new();
+    let mut cur_lang = String::new();
+    let mut speaking = false;
+    let mut paused = false;
+    // When the current utterance started and how long it may reasonably take.
+    let mut deadline: Option<Instant> = None;
+    loop {
+        // Poll quickly while speaking so utterances chain without gaps;
+        // sleep long when idle so we use no CPU.
+        let timeout = if speaking || !queue.is_empty() { Duration::from_millis(8) } else { Duration::from_millis(250) };
+        match rx.recv_timeout(timeout) {
+            Ok(Msg::Shutdown) => {
+                synth.cancel();
+                return;
+            }
+            Ok(msg) => handle(msg, &mut synth, &mut queue, &mut speaking, &mut paused),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        // Apply the whole burst (e.g. cancel + speak) before choosing what to
+        // speak, so an interrupt never lets a stale utterance start.
+        while let Ok(m) = rx.try_recv() {
+            if matches!(m, Msg::Shutdown) {
+                synth.cancel();
+                return;
+            }
+            handle(m, &mut synth, &mut queue, &mut speaking, &mut paused);
+        }
+        if paused {
+            // Paused time does not count against the utterance.
+            deadline = deadline.map(|d| d + timeout);
+            continue;
+        }
+        if speaking && !synth.is_speaking() {
+            speaking = false;
+        }
+        // Watchdog: an engine that never reports the end of an utterance (a
+        // hung driver, a lost audio device) must not silence Speechyaap for good.
+        if speaking && deadline.is_some_and(|d| Instant::now() > d) {
+            log::warn!("speech: {} did not finish an utterance in time; resetting it", synth.name());
+            synth.cancel();
+            speaking = false;
+        }
+        if !speaking {
+            if let Some((text, t, lang)) = queue.pop_front() {
+                tag.store(t, Ordering::SeqCst);
+                if lang != cur_lang {
+                    if !synth.set_language(&lang) && !lang.is_empty() {
+                        log::debug!("no voice for language {lang}; using the current voice");
+                    }
+                    cur_lang = lang;
+                }
+                // ~8 characters a second is far slower than any real rate.
+                deadline = Some(Instant::now() + Duration::from_millis(4000 + 125 * text.chars().count() as u64));
+                synth.speak(&text);
+                speaking = true;
+            }
+        }
+        idle.store(!speaking && queue.is_empty(), Ordering::SeqCst);
+    }
+}
+
+fn handle(msg: Msg, synth: &mut Box<dyn Synth>, queue: &mut VecDeque<(String, usize, String)>, speaking: &mut bool, paused: &mut bool) {
+    match msg {
+        Msg::Speak { text, prio, tag, lang } if *paused => {
+            // New speech resumes a paused voice (NVDA): otherwise everything
+            // said after an accidental Shift tap would wait in silence.
+            *paused = false;
+            synth.pause(false);
+            handle(Msg::Speak { text, prio, tag, lang }, synth, queue, speaking, paused);
+        }
+        Msg::Speak { text, prio, tag, lang } => match prio {
+            Priority::Now => {
+                synth.cancel();
+                *speaking = false;
+                queue.push_front((text, tag, lang));
+            }
+            Priority::Next => queue.push_front((text, tag, lang)),
+            Priority::Normal => queue.push_back((text, tag, lang)),
+        },
+        Msg::Cancel => {
+            queue.clear();
+            synth.cancel();
+            *speaking = false;
+            // Cancelling while paused must also resume the engine, or its
+            // audio stays paused and every later utterance waits forever.
+            if std::mem::take(paused) {
+                synth.pause(false);
+            }
+        }
+        Msg::Pause(p) => {
+            *paused = p;
+            synth.pause(p);
+        }
+        Msg::Rate(v) => synth.set_rate(v),
+        Msg::Pitch(v) => synth.set_pitch(v),
+        Msg::Volume(v) => synth.set_volume(v),
+        Msg::Voice(v) => {
+            synth.set_voice(&v);
+        }
+        Msg::With(f) => f(synth.as_mut()),
+        Msg::Replace(s) => {
+            synth.cancel();
+            *synth = s;
+            *speaking = false;
+        }
+        Msg::Shutdown => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::speech::CaptureSynth;
+
+    /// A synth that takes 30ms per utterance, to test sequencing.
+    struct Slow {
+        log: Arc<Mutex<Vec<String>>>,
+        until: Option<Instant>,
+    }
+    impl Synth for Slow {
+        fn name(&self) -> &str {
+            "slow"
+        }
+        fn speak(&mut self, t: &str) {
+            self.log.lock().unwrap().push(t.into());
+            self.until = Some(Instant::now() + Duration::from_millis(30));
+        }
+        fn cancel(&mut self) {
+            if self.until.take().is_some() {
+                self.log.lock().unwrap().push("<cancel>".into());
+            }
+        }
+        fn is_speaking(&self) -> bool {
+            self.until.is_some_and(|u| Instant::now() < u)
+        }
+    }
+
+    #[test]
+    fn sequencing_and_cancel() {
+        let log = Arc::new(Mutex::new(vec![]));
+        let m = SpeechManager::new(Box::new(Slow { log: log.clone(), until: None }));
+        m.speak("one", Priority::Normal);
+        m.speak("two", Priority::Normal);
+        assert!(m.wait_idle(Duration::from_secs(2)));
+        assert_eq!(*log.lock().unwrap(), vec!["one", "two"]);
+        log.lock().unwrap().clear();
+        m.speak("long", Priority::Normal);
+        m.speak("queued", Priority::Normal);
+        thread::sleep(Duration::from_millis(10));
+        m.speak_interrupt("focus");
+        assert!(m.wait_idle(Duration::from_secs(2)));
+        let l = log.lock().unwrap().clone();
+        assert_eq!(l.first().map(String::as_str), Some("long"));
+        assert!(l.contains(&"<cancel>".to_string()));
+        assert_eq!(l.last().map(String::as_str), Some("focus"));
+        assert!(!l.contains(&"queued".to_string()), "interrupt must flush the queue: {l:?}");
+    }
+
+    /// A synth whose audio stalls while paused, like the real players.
+    struct Pausable {
+        paused: Arc<AtomicBool>,
+        until: Option<Instant>,
+    }
+    impl Synth for Pausable {
+        fn name(&self) -> &str {
+            "pausable"
+        }
+        fn speak(&mut self, _t: &str) {
+            self.until = Some(Instant::now() + Duration::from_millis(20));
+        }
+        fn cancel(&mut self) {
+            self.until = None;
+        }
+        fn is_speaking(&self) -> bool {
+            self.until.is_some_and(|u| self.paused.load(Ordering::SeqCst) || Instant::now() < u)
+        }
+        fn pause(&mut self, p: bool) {
+            self.paused.store(p, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn cancel_while_paused_resumes_engine() {
+        let paused = Arc::new(AtomicBool::new(false));
+        let m = SpeechManager::new(Box::new(Pausable { paused: paused.clone(), until: None }));
+        m.speak("one", Priority::Normal);
+        m.pause(true);
+        thread::sleep(Duration::from_millis(30));
+        m.speak_interrupt("two");
+        assert!(m.wait_idle(Duration::from_secs(1)), "speech stayed stuck after cancel during pause");
+        assert!(!paused.load(Ordering::SeqCst));
+    }
+
+    /// An engine that claims to speak forever.
+    struct Hung;
+    impl Synth for Hung {
+        fn name(&self) -> &str {
+            "hung"
+        }
+        fn speak(&mut self, _t: &str) {}
+        fn cancel(&mut self) {}
+        fn is_speaking(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn watchdog_frees_a_hung_engine() {
+        let m = SpeechManager::new(Box::new(Hung));
+        m.speak("x", Priority::Normal);
+        assert!(m.wait_idle(Duration::from_secs(6)), "a hung engine must not block the queue forever");
+    }
+
+    /// Records speech with the language it was spoken in.
+    struct LangLog {
+        log: Arc<Mutex<Vec<String>>>,
+        lang: String,
+    }
+    impl Synth for LangLog {
+        fn name(&self) -> &str {
+            "langlog"
+        }
+        fn speak(&mut self, t: &str) {
+            self.log.lock().unwrap().push(format!("{}:{}", if self.lang.is_empty() { "own" } else { &self.lang }, t.trim()));
+        }
+        fn cancel(&mut self) {}
+        fn is_speaking(&self) -> bool {
+            false
+        }
+        fn set_language(&mut self, l: &str) -> bool {
+            self.lang = l.to_string();
+            true
+        }
+    }
+
+    #[test]
+    fn automatic_language_switching() {
+        let log = Arc::new(Mutex::new(vec![]));
+        let m = SpeechManager::new(Box::new(LangLog { log: log.clone(), lang: String::new() }));
+        m.set_auto_language(Some("en".into()));
+        m.speak("Message from Ali: آپ کیسے ہیں؟ Reply button", Priority::Normal);
+        m.speak("Bonjour, je suis dans la maison avec les enfants", Priority::Normal);
+        m.speak("Back in English", Priority::Normal);
+        assert!(m.wait_idle(Duration::from_secs(2)));
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["own:Message from Ali:", "ur:آپ کیسے ہیں؟", "own:Reply button", "fr:Bonjour, je suis dans la maison avec les enfants", "own:Back in English"]
+        );
+        // Interruptions keep the runs in order.
+        log.lock().unwrap().clear();
+        m.speak_interrupt("Hello میں ٹھیک ہوں");
+        assert!(m.wait_idle(Duration::from_secs(2)));
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(*log.lock().unwrap(), vec!["own:Hello", "ur:میں ٹھیک ہوں"]);
+    }
+
+    #[test]
+    fn modes_and_history() {
+        let synth = CaptureSynth::default();
+        let log = synth.log.clone();
+        let m = SpeechManager::new(Box::new(synth));
+        m.speak("a", Priority::Normal);
+        assert!(m.wait_idle(Duration::from_secs(1)));
+        m.set_mode(SpeechMode::OnDemand);
+        m.speak("suppressed", Priority::Normal);
+        m.speak_on_demand("time");
+        m.set_mode(SpeechMode::Off);
+        m.speak_on_demand("nothing");
+        assert!(m.wait_idle(Duration::from_secs(1)));
+        thread::sleep(Duration::from_millis(30));
+        assert_eq!(*log.lock().unwrap(), vec!["a", "time"]);
+        assert_eq!(m.history_step(true).as_deref(), Some("time"));
+        assert_eq!(m.history_step(true).as_deref(), Some("a"));
+        assert_eq!(m.history_step(true).as_deref(), Some("a"));
+        assert_eq!(m.history_step(false).as_deref(), Some("time"));
+    }
+}

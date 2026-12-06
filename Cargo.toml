@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/speechyaap-core",
+    "crates/speechyaap-speech",
+    "crates/speechyaap-platform",
+    "crates/speechyaap-agent",
+    "crates/speechyaap-app",
+    "crates/speechyaap-eci-host",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+
+[workspace.dependencies]
+speechyaap-core = { path = "crates/speechyaap-core" }
+speechyaap-speech = { path = "crates/speechyaap-speech" }
+speechyaap-platform = { path = "crates/speechyaap-platform" }
+speechyaap-agent = { path = "crates/speechyaap-agent" }
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+libloading = "0.9"
+base64 = "0.23"
+png = "0.18"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "unwind"
+
+[profile.dev]
+opt-level = 1

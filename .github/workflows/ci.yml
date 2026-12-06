@@ -1,0 +1,37 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - run: cargo test --workspace
+      - run: cargo clippy --workspace -- -D warnings
+      - run: cargo build --release -p speechyaap-app -p speechyaap-eci-host
+      - uses: actions/upload-artifact@v4
+        with:
+          name: speechyaap-${{ matrix.os }}
+          path: |
+            target/release/speechyaap*
+            !target/release/*.d
+  windows-eci-host-x86:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: i686-pc-windows-msvc }
+      - run: cargo build --release -p speechyaap-eci-host --target i686-pc-windows-msvc
+  linux-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t speechyaap-linux -f ci/linux.Dockerfile ci
+      - run: docker run --rm -v $PWD:/src -e CARGO_TARGET_DIR=/target speechyaap-linux bash -c "cargo build -p speechyaap-app && /src/ci/linux-e2e.sh"

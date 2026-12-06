@@ -1,0 +1,325 @@
+Speechyaap key commands
+
+The Speechyaap key is CapsLock on every system. Insert also works on Windows and Linux, and Control+Option on macOS.
+Press CapsLock twice quickly to toggle Caps Lock itself.
+
+## addons
+speechyaap+control+a               Lists installed add-ons and their keys
+speechyaap+control+shift+a         Reloads add-ons from the add-ons folder
+
+## agent
+speechyaap+alt+downArrow           AI agent: moves to the next detected element
+speechyaap+alt+enter               AI agent: clicks the current detected element
+speechyaap+alt+upArrow             AI agent: moves to the previous detected element
+speechyaap+control+g               AI agent: asks for a goal and lets the agent carry it out step by step
+speechyaap+g                       AI agent: describes the active window and lists the controls it finds
+speechyaap+shift+g                 AI agent: stops the running agent task
+speechyaap+shift+u                 Sets the subtitle region to the bottom third, bottom quarter, or full window
+speechyaap+u                       Toggles live subtitle / on-screen text reading for the active window
+
+## apps
+speechyaap+alt+c                   Word and Excel: reads the comment or note on the current cell or text
+speechyaap+alt+f                   Spreadsheets: reads the formula of the current cell
+speechyaap+alt+h                   Says which application commands work in the current application
+speechyaap+control+1               Reads the most recent message or notification
+speechyaap+control+2               Reads the 2nd most recent message
+speechyaap+control+3               Reads the 3rd most recent message
+speechyaap+control+4               Reads the 4th most recent message
+speechyaap+control+5               Reads the 5th most recent message
+speechyaap+control+6               Reads the 6th most recent message
+speechyaap+control+7               Reads the 7th most recent message
+speechyaap+control+8               Reads the 8th most recent message
+speechyaap+control+9               Reads the 9th most recent message
+speechyaap+control+e               Terminals and nano: reads the shortcut help lines at the bottom of the screen
+speechyaap+shift+5                 Toggles reading of new output in terminals and chat windows
+speechyaap+shift+e                 Terminals and nano: reads the status line (nano's message line, or the last line of output)
+speechyaap+shift+i                 Editors: reports the line, total lines, words and characters of the document
+speechyaap+shift+k                 Browsers: reads the address of the current page. Press twice to copy it
+speechyaap+shift+p                 PowerPoint and Keynote: reads the speaker notes of the current slide
+speechyaap+shift+t                 Browsers and editors: lists the open tabs and moves to the one you choose
+
+## audio
+speechyaap+alt+s                   Cycles sound split: Speechyaap in the left ear, the right ear, or both
+speechyaap+shift+d                 Cycles audio ducking: lower other apps while Speechyaap speaks, always, or never
+
+## braille
+speechyaap+alt+t                   Cycles braille mode: follow cursors, or show speech output
+speechyaap+control+b               Cycles the braille table: computer braille, grade 1, grade 2
+speechyaap+control+t               Toggles braille tethering between focus and review
+speechyaap+pageDown                Scrolls the braille display forward
+speechyaap+pageUp                  Scrolls the braille display back
+
+## browseMode
+,                                  Moves past the end of the current container (list, table) (browse mode)
+1                                  Next heading level 1 (browse mode)
+2                                  Next heading level 2 (browse mode)
+3                                  Next heading level 3 (browse mode)
+4                                  Next heading level 4 (browse mode)
+5                                  Next heading level 5 (browse mode)
+6                                  Next heading level 6 (browse mode)
+a                                  Next article (browse mode)
+alt+leftArrow                      Previous word in browse mode (browse mode)
+alt+rightArrow                     Next word in browse mode (browse mode)
+b                                  Next button (browse mode)
+c                                  Next combo box (browse mode)
+control+alt+downArrow              Table: cell below (browse mode)
+control+alt+leftArrow              Table: previous cell in the row (browse mode)
+control+alt+rightArrow             Table: next cell in the row (browse mode)
+control+alt+upArrow                Table: cell above (browse mode)
+control+c                          Copies the current browse mode line (browse mode)
+control+end                        Bottom of document (browse mode)
+control+home                       Top of document (browse mode)
+control+leftArrow                  Previous word in browse mode (browse mode)
+control+rightArrow                 Next word in browse mode (browse mode)
+d                                  Next landmark (browse mode)
+downArrow                          Next line in browse mode (browse mode)
+e                                  Next edit field (browse mode)
+end                                End of line in browse mode (browse mode)
+enter                              Activates the current element in browse mode (browse mode)
+f                                  Next form field (browse mode)
+g                                  Next graphic (browse mode)
+h                                  Next heading (browse mode)
+home                               Start of line in browse mode (browse mode)
+i                                  Next list item (browse mode)
+j                                  Next menu item (browse mode)
+k                                  Next link (browse mode)
+l                                  Next list (browse mode)
+leftArrow                          Previous character in browse mode (browse mode)
+m                                  Next frame (browse mode)
+meta+c                             Copies the current browse mode line (browse mode)
+meta+downArrow                     Bottom of document (browse mode)
+meta+upArrow                       Top of document (browse mode)
+n                                  Skips past blocks of links to the next text (browse mode)
+numpadEnter                        Activates the current element in browse mode (browse mode)
+o                                  Next embedded object (browse mode)
+p                                  Next paragraph (browse mode)
+pageDown                           Moves 20 lines down (browse mode)
+pageUp                             Moves 20 lines up (browse mode)
+q                                  Next block quote (browse mode)
+r                                  Next radio button (browse mode)
+rightArrow                         Next character in browse mode (browse mode)
+s                                  Next separator (browse mode)
+shift+,                            Moves to the start of the current container (browse mode)
+shift+1                            Previous heading level 1 (browse mode)
+shift+2                            Previous heading level 2 (browse mode)
+shift+3                            Previous heading level 3 (browse mode)
+shift+4                            Previous heading level 4 (browse mode)
+shift+5                            Previous heading level 5 (browse mode)
+shift+6                            Previous heading level 6 (browse mode)
+shift+a                            Previous article (browse mode)
+shift+b                            Previous button (browse mode)
+shift+c                            Previous combo box (browse mode)
+shift+d                            Previous landmark (browse mode)
+shift+e                            Previous edit field (browse mode)
+shift+f                            Previous form field (browse mode)
+shift+g                            Previous graphic (browse mode)
+shift+h                            Previous heading (browse mode)
+shift+i                            Previous list item (browse mode)
+shift+j                            Previous menu item (browse mode)
+shift+k                            Previous link (browse mode)
+shift+l                            Previous list (browse mode)
+shift+m                            Previous frame (browse mode)
+shift+n                            Previous text after links (browse mode)
+shift+o                            Previous embedded object (browse mode)
+shift+p                            Previous paragraph (browse mode)
+shift+q                            Previous block quote (browse mode)
+shift+r                            Previous radio button (browse mode)
+shift+s                            Previous separator (browse mode)
+shift+t                            Previous table (browse mode)
+shift+tab                          Explore mode: moves to the previous control
+shift+u                            Previous unvisited link (browse mode)
+shift+v                            Previous visited link (browse mode)
+shift+x                            Previous check box (browse mode)
+shift+y                            Previous tab (browse mode)
+space                              Activates the current element in browse mode (browse mode)
+speechyaap+control+f               Finds text in the current document or window
+speechyaap+f3                      Finds the next occurrence of the last search
+speechyaap+f5                      Re-reads the page or window so new content appears in browse mode
+speechyaap+f7                      Lists links, headings, form fields, buttons, landmarks, tables and frames
+speechyaap+shift+f3                Finds the previous occurrence of the last search
+speechyaap+shift+space             Toggles single letter navigation so the page can receive its own character shortcuts (browse mode)
+speechyaap+space                   Toggles between browse mode and focus mode
+t                                  Next table (browse mode)
+tab                                Explore mode: moves to the next control (button, field, link, list item), as Tab would
+u                                  Next unvisited link (browse mode)
+upArrow                            Previous line in browse mode (browse mode)
+v                                  Next visited link (browse mode)
+x                                  Next check box (browse mode)
+y                                  Next tab (browse mode)
+
+## files
+alt+upArrow                        Goes up to the parent folder
+backspace                          Goes up to the parent folder
+control+a                          Selects every item in the folder
+control+c                          Copies the selected files
+control+shift+n                    Creates a new folder here
+control+v                          Pastes copied or cut files into this folder
+control+x                          Cuts the selected files, to move them with paste
+delete                             Moves the selected items to the trash
+enter                              Opens the selected file or folder
+f2                                 Renames the selected item
+numpadEnter                        Opens the selected file or folder
+speechyaap+alt+c                   Copies the full path of the selected items
+speechyaap+alt+i                   Shows information about the selected item
+speechyaap+alt+l                   Goes to a folder by typing its location
+speechyaap+alt+n                   Creates a new empty text file here
+speechyaap+alt+w                   Reports the current folder and how many items it has
+speechyaap+f6                      Moves keyboard focus to the files in the current file manager window
+
+## focus
+speechyaap+control+shift+.         Reports the shortcut key of the focused object
+speechyaap+shift+end               Reads the status bar. Press twice to spell, three times to copy
+speechyaap+tab                     Reports the object with focus. Press twice to spell
+
+## input
+speechyaap+1                       Turns input help on or off. When on, keys report their command instead of running it
+speechyaap+2                       Toggles speaking of typed characters
+speechyaap+3                       Toggles speaking of typed words
+speechyaap+4                       Toggles speaking of all non-character keys
+speechyaap+control+f6              Toggles between desktop and laptop keyboard layout
+speechyaap+f2                      The next key press is sent straight to the application
+
+## magnifier
+speechyaap+alt+downArrow           Pans the magnified view down
+speechyaap+alt+leftArrow           Pans the magnified view left
+speechyaap+alt+rightArrow          Pans the magnified view right
+speechyaap+alt+shift+downArrow     Pans to the bottom edge of the screen
+speechyaap+alt+shift+leftArrow     Pans to the left edge of the screen
+speechyaap+alt+shift+m             Moves the mouse to the center of the magnified view
+speechyaap+alt+shift+rightArrow    Pans to the right edge of the screen
+speechyaap+alt+shift+t             Cycles tracking: follow focus centered, or relative
+speechyaap+alt+shift+upArrow       Pans to the top edge of the screen
+speechyaap+alt+upArrow             Pans the magnified view up
+speechyaap+shift+-                 Decreases the magnification level
+speechyaap+shift+=                 Increases the magnification level
+speechyaap+shift+f                 Cycles color filters: normal, grayscale, inverted
+speechyaap+shift+l                 Shows the entire screen for a moment
+speechyaap+shift+w                 Turns the magnifier on or off
+
+## math
+speechyaap+alt+=                   Reads the math expression at the navigator object, and lets you explore it with the arrow keys
+
+## mouse
+speechyaap+[                       Clicks the left mouse button at the navigator object
+speechyaap+]                       Clicks the right mouse button at the navigator object
+speechyaap+alt+end                 Scrolls right at the mouse position
+speechyaap+alt+home                Scrolls left at the mouse position
+speechyaap+alt+pageDown            Scrolls down at the mouse position
+speechyaap+alt+pageUp              Scrolls up at the mouse position
+speechyaap+control+[               Locks the left mouse button down; press again to release it (drag and drop)
+speechyaap+control+]               Locks the right mouse button down; press again to release it
+speechyaap+m                       Toggles reporting of objects under the mouse
+speechyaap+shift+n                 Moves the mouse to the navigator object
+
+## navigation
+shift+z                            Goes to the first item of the list you are in, or of the window's main list (browse mode)
+speechyaap+alt+v                   Presses the voice message or record button (WhatsApp, Telegram, Messages)
+speechyaap+control+l               Lists every item of the current list, scrolling through all of it (all chats, all messages); Enter opens the one you choose
+speechyaap+control+m               Opens the application's menus; press twice for the status menus (Wi-Fi, battery, clock)
+speechyaap+control+space           Lists the actions of the current object (press, show menu, reply, delete...) and performs the one you choose
+speechyaap+control+z               Goes to the first item of the list you are in, or of the window's main list
+speechyaap+d                       Lists the Dock (on Windows: moves to the taskbar); Enter opens the app
+speechyaap+meta+space              Lists the actions of the current object (press, show menu, reply, delete...) and performs the one you choose
+speechyaap+w                       Goes to the window's main text field (a message box, a document) so you can type
+speechyaap+z                       Goes to the last item of the list you are in, or of the window's main list: the newest message in a chat
+w                                  Goes to the window's main text field (a message box, a document) so you can type (browse mode)
+z                                  Goes to the last item of the list you are in, or of the window's main list: the newest message in a chat (browse mode)
+
+## objectNavigation
+speechyaap+alt+m                   Moves the navigator object to the object under the mouse
+speechyaap+backspace               Moves the navigator object to the focus
+speechyaap+enter                   Performs the default action on the navigator object
+speechyaap+shift+[                 Moves to the previous object in a flattened view of the window
+speechyaap+shift+]                 Moves to the next object in a flattened view of the window: every control in reading order, whether or not it can take focus
+speechyaap+shift+backspace         Sets focus to the navigator object
+speechyaap+shift+downArrow         Moves the navigator object to its first child
+speechyaap+shift+leftArrow         Moves the navigator object to the previous object
+speechyaap+shift+m                 Toggles simple review mode (hides layout-only objects)
+speechyaap+shift+o                 Reports the current navigator object. Press twice to spell
+speechyaap+shift+rightArrow        Moves the navigator object to the next object
+speechyaap+shift+upArrow           Moves the navigator object to its parent
+
+## speech
+control                            Stops speech
+shift                              Pauses or resumes speech
+speechyaap+alt+p                   Teaches Speechyaap how to say a word: type the word, an equals sign and how to say it. Nothing after the equals sign removes it
+speechyaap+control+downArrow       Decreases the current voice setting
+speechyaap+control+h               Copies the last spoken message to the clipboard
+speechyaap+control+leftArrow       Moves to the previous voice setting
+speechyaap+control+rightArrow      Moves to the next voice setting in the synth settings ring
+speechyaap+control+shift+pageDown  Decreases the current voice setting in a larger step
+speechyaap+control+shift+pageUp    Increases the current voice setting in a larger step
+speechyaap+control+upArrow         Increases the current voice setting
+speechyaap+h                       Reviews the previous spoken message (speech history)
+speechyaap+p                       Cycles through punctuation levels: none, some, most, all
+speechyaap+s                       Cycles speech mode between talk, beeps, on-demand and off
+speechyaap+shift+h                 Reviews the next spoken message (speech history)
+speechyaap+x                       Repeats the last information spoken. Press twice to copy it
+
+## system
+speechyaap+b                       Reads all controls in the active window
+speechyaap+c                       Reports the text on the clipboard
+speechyaap+control+c               Saves the current configuration
+speechyaap+control+r               Reloads configuration from disk (press twice for factory defaults)
+speechyaap+control+shift+r         Restarts Speechyaap
+speechyaap+f12                     Reports the current time. Press twice for the date
+speechyaap+n                       Opens the Speechyaap menu
+speechyaap+q                       Quits Speechyaap
+speechyaap+shift+b                 Reports battery status and time remaining
+speechyaap+shift+z                 Turns sleep mode on or off for the current application: Speechyaap stays silent and passes every key
+speechyaap+t                       Reports the title of the current application or foreground window. Press twice to spell, three times to copy
+
+## systemCaret
+alt+meta+downArrow                 Moves the caret to the next sentence and reads it
+alt+meta+upArrow                   Moves the caret to the previous sentence and reads it
+speechyaap+a                       Reads from the system caret to the end of the text
+speechyaap+f                       Reports formatting info at the caret
+speechyaap+j                       Moves the caret to the next sentence and reads it
+speechyaap+l                       Reports the current line under the caret. Press twice to spell, three times phonetically
+speechyaap+shift+delete            Reports the position of the caret
+speechyaap+shift+j                 Moves the caret to the previous sentence and reads it
+speechyaap+shift+s                 Announces the current selection
+
+## table
+control+alt+downArrow              Moves to the next row in the same column
+control+alt+end                    Moves to the last column in the row
+control+alt+home                   Moves to the first column in the row
+control+alt+leftArrow              Moves to the previous column in the same row
+control+alt+pageDown               Moves to the last row in the column
+control+alt+pageUp                 Moves to the first row in the column
+control+alt+rightArrow             Moves to the next column in the same row
+control+alt+upArrow                Moves to the previous row in the same column
+speechyaap+control+alt+downArrow   Reads the column from the current cell to the bottom
+speechyaap+control+alt+leftArrow   Reads the whole current row
+speechyaap+control+alt+rightArrow  Reads the row from the current cell to the end
+speechyaap+control+alt+upArrow     Reads the whole current column
+speechyaap+shift+c                 Marks this row as the column headers (press twice to clear)
+speechyaap+shift+r                 Marks this column as the row headers (press twice to clear)
+
+## textReview
+speechyaap+.                       Reports the character at the review cursor. Twice for phonetic, three times for code point
+speechyaap+alt+leftArrow           Moves the review cursor to the previous word
+speechyaap+alt+rightArrow          Moves the review cursor to the next word
+speechyaap+control+.               Reports the word at the review cursor. Twice to spell
+speechyaap+control+end             Moves the review cursor to the bottom line
+speechyaap+control+home            Moves the review cursor to the top line
+speechyaap+downArrow               Moves the review cursor to the next line
+speechyaap+end                     Moves the review cursor to the end of the line
+speechyaap+f10                     Copies from the start marker to the review cursor
+speechyaap+f9                      Marks the review position as the start of a copy
+speechyaap+home                    Moves the review cursor to the start of the line
+speechyaap+leftArrow               Moves the review cursor to the previous character
+speechyaap+rightArrow              Moves the review cursor to the next character
+speechyaap+shift+.                 Reports the line at the review cursor. Twice to spell
+speechyaap+shift+a                 Reads from the review cursor to the end
+speechyaap+upArrow                 Moves the review cursor to the previous line
+
+## tools
+speechyaap+control+f1              Reports the current application name
+speechyaap+control+v               Toggles the speech viewer log
+speechyaap+f1                      Logs developer information about the navigator object
+speechyaap+k                       Reports the destination URL of the link under the caret or navigator
+
+## vision
+speechyaap+control+escape          Toggles the screen curtain (blacks out the screen for privacy)
+speechyaap+r                       Recognizes the text of the navigator object or window with on-device OCR

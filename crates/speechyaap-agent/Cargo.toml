@@ -1,0 +1,21 @@
+[package]
+name = "speechyaap-agent"
+description = "AI orchestration for inaccessible apps and games: scene description, element navigation, goal-driven actions, live subtitle OCR"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+speechyaap-core.workspace = true
+speechyaap-platform.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+
+# OS-native TLS on Windows (SChannel) and macOS (Security.framework); rustls on Linux.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls"] }

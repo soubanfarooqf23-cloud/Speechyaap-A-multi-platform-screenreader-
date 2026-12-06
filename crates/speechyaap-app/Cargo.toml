@@ -1,0 +1,18 @@
+[package]
+name = "speechyaap-app"
+description = "Speechyaap: a fast, memory-efficient, cross-platform screen reader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "speechyaap"
+path = "src/main.rs"
+
+[dependencies]
+speechyaap-core.workspace = true
+speechyaap-speech.workspace = true
+speechyaap-platform.workspace = true
+speechyaap-agent.workspace = true
+log.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }

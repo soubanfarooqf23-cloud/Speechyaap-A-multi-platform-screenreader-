@@ -1,0 +1,385 @@
+//! AXObserver event thread.
+
+use super::ax::{application, system_wide, MacNode};
+use super::ffi::*;
+use speechyaap_core::events::{AppEvent, EventSink, Politeness};
+use speechyaap_core::model::Node;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const APP_NOTIFICATIONS: &[&str] = &[
+    "AXFocusedUIElementChanged",
+    "AXFocusedWindowChanged",
+    "AXMainWindowChanged",
+    "AXValueChanged",
+    "AXSelectedTextChanged",
+    "AXTitleChanged",
+    "AXMenuOpened",
+    "AXMenuClosed",
+    "AXMenuItemSelected",
+    "AXSelectedChildrenChanged",
+    "AXSelectedRowsChanged",
+    "AXSelectedCellsChanged",
+    "AXRowExpanded",
+    "AXRowCollapsed",
+    "AXAnnouncementRequested",
+    "AXLiveRegionChanged",
+    "AXLiveRegionCreated",
+    "AXElementBusyChanged",
+    "AXLoadComplete",
+    "AXApplicationActivated",
+    // Notification banners (watched in the Notification Center process).
+    "AXWindowCreated",
+];
+
+thread_local! {
+    static ACTIVE_PID: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// A process showing UI for the active app (Open and Save dialogs).
+    static GUEST_PID: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// The Notification Center process, whose new windows are banners.
+    static NOTIFY_PID: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    static SINK: RefCell<Option<EventSink>> = const { RefCell::new(None) };
+}
+
+fn send(ev: AppEvent) {
+    SINK.with(|s| {
+        if let Some(s) = s.borrow().as_ref() {
+            let _ = s.send(ev);
+        }
+    });
+}
+
+extern "C" fn observer_cb(_obs: AXObserverRef, element: AXUIElementRef, notification: CFStringRef, info: CFDictionaryRef, _refcon: *mut c_void) {
+    // Never let a panic unwind across the FFI boundary into the run loop.
+    let _ = std::panic::catch_unwind(|| unsafe {
+        let name = cfstring_to_string(notification);
+        let Some(el) = CF::retained(element) else { return };
+        let source = MacNode { el };
+        let pid = source.pid();
+        if matches!(name.as_str(), "AXFocusedUIElementChanged" | "AXFocusedWindowChanged" | "AXMainWindowChanged"
+            | "AXMenuOpened" | "AXMenuClosed" | "AXMenuItemSelected" | "AXSelectedChildrenChanged" | "AXSelectedRowsChanged" | "AXSelectedCellsChanged")
+            && !ACTIVE_PID.with(|active| active.get() == Some(pid))
+            && !GUEST_PID.with(|guest| guest.get() == Some(pid))
+        {
+            return;
+        }
+        let node: Node = Arc::new(source);
+        let ev = match name.as_str() {
+            "AXFocusedUIElementChanged" => {
+                let focused = application(pid).get_element("AXFocusedUIElement").map(|n| Arc::new(n) as Node);
+                AppEvent::Focus(focused.unwrap_or(node))
+            }
+            "AXFocusedWindowChanged" | "AXMainWindowChanged" => {
+                let app = node.app_name();
+                let window = application(pid).get_element("AXFocusedWindow").map(|w| Arc::new(w) as Node);
+                AppEvent::Foreground { window, app }
+            }
+            "AXValueChanged" => AppEvent::ValueChanged(node),
+            "AXSelectedTextChanged" => AppEvent::CaretMoved(node),
+            "AXTitleChanged" => AppEvent::NameChanged(node),
+            "AXMenuOpened" => AppEvent::MenuOpened(node),
+            "AXMenuClosed" => AppEvent::MenuClosed,
+            "AXMenuItemSelected" => AppEvent::Focus(node),
+            "AXSelectedChildrenChanged" | "AXSelectedRowsChanged" | "AXSelectedCellsChanged" => AppEvent::SelectionChanged(node),
+            "AXRowExpanded" | "AXRowCollapsed" | "AXElementBusyChanged" => AppEvent::StateChanged(node),
+            "AXLiveRegionChanged" | "AXLiveRegionCreated" => {
+                let text = live_text(&node);
+                if text.is_empty() {
+                    return;
+                }
+                AppEvent::Announcement(text, Politeness::Polite)
+            }
+            "AXAnnouncementRequested" => {
+                let text = if info.is_null() {
+                    String::new()
+                } else {
+                    let key = cfstr("AXAnnouncementKey");
+                    let v = CFDictionaryGetValue(info, key.0);
+                    if v.is_null() {
+                        String::new()
+                    } else {
+                        CF::retained(v).map(|c| c.to_text()).unwrap_or_default()
+                    }
+                };
+                if text.is_empty() {
+                    return;
+                }
+                AppEvent::Announcement(text, Politeness::Assertive)
+            }
+            // Banners are read by the Notification Center poll (once).
+            "AXWindowCreated" => return,
+            "AXApplicationActivated" => return,
+            "AXLoadComplete" => AppEvent::TextChanged(node),
+            _ => return,
+        };
+        send(ev);
+    });
+}
+
+fn live_text(node: &Node) -> String {
+    let info = node.info();
+    if !info.name.is_empty() {
+        return info.name;
+    }
+    if !info.value.is_empty() {
+        return info.value;
+    }
+    node.children().iter().take(20).map(|c| c.info().display_text().to_string()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Every piece of text in a notification banner, in order, once.
+fn banner_text(window: &Node) -> String {
+    fn walk(n: &Node, depth: u32, out: &mut Vec<String>) {
+        if depth > 8 || out.len() > 12 {
+            return;
+        }
+        let i = n.info();
+        for t in [&i.name, &i.value, &i.description] {
+            let t = t.trim();
+            if !t.is_empty() && !out.iter().any(|o| o == t) && !matches!(i.role, speechyaap_core::model::Role::Button) {
+                out.push(t.to_string());
+            }
+        }
+        for k in n.children().into_iter().take(20) {
+            walk(&k, depth + 1, out);
+        }
+    }
+    let mut out = vec![];
+    walk(window, 0, &mut out);
+    out.retain(|t| t != "Notification Center");
+    out.join(", ")
+}
+
+struct Observed {
+    _observer: CF,
+}
+
+pub struct EventThread {
+    pub follow_mouse: Arc<AtomicBool>,
+}
+
+const CHROMIUM_APPS: &[&str] = &["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium", "Opera", "Vivaldi", "Arc"];
+
+extern "C" {
+    fn proc_pidpath(pid: i32, buf: *mut u8, size: u32) -> i32;
+}
+
+/// An app built on Chromium in any form: Electron (VS Code, Slack, Discord),
+/// the Chromium Embedded Framework (Spotify, Steam) or a bundled Chromium.
+/// They build their accessibility tree only when a screen reader asks.
+fn is_chromium_based(pid: i32) -> bool {
+    let mut buf = [0u8; 4096];
+    let n = unsafe { proc_pidpath(pid, buf.as_mut_ptr(), buf.len() as u32) };
+    if n <= 0 {
+        return false;
+    }
+    let exe = std::path::PathBuf::from(String::from_utf8_lossy(&buf[..n as usize]).into_owned());
+    // .../Foo.app/Contents/MacOS/Foo → .../Foo.app/Contents/Frameworks
+    let Some(frameworks) = exe.parent().and_then(|p| p.parent()).map(|c| c.join("Frameworks")) else { return false };
+    let Ok(entries) = std::fs::read_dir(frameworks) else { return false };
+    entries.flatten().any(|e| {
+        let n = e.file_name().to_string_lossy().to_lowercase();
+        n.contains("electron") || n.contains("chromium") || n.contains("libcef") || n.starts_with("cef")
+            // Every Chromium-based app ships its renderer as a helper app.
+            || n.ends_with("helper (renderer).app")
+    })
+}
+
+fn observe_app(pid: i32) -> Option<Observed> {
+    unsafe {
+        let mut obs: AXObserverRef = std::ptr::null_mut();
+        if AXObserverCreateWithInfoCallback(pid, observer_cb, &mut obs) != kAXErrorSuccess || obs.is_null() {
+            return None;
+        }
+        let observer = CF(obs as CFTypeRef);
+        let app = application(pid);
+        // Ask Electron/Chromium apps to build their accessibility trees, as VoiceOver does.
+        app.set_bool("AXManualAccessibility", true);
+        let title = app.get_string("AXTitle");
+        // Chromium browsers and Electron apps (VS Code, Slack, Discord,
+        // Teams, WhatsApp desktop builds) switch on their screen reader
+        // support when they see this, as they do for VoiceOver: VS Code's
+        // editor is otherwise "not accessible at this time".
+        if CHROMIUM_APPS.contains(&title.as_str()) || is_chromium_based(pid) {
+            app.set_bool("AXEnhancedUserInterface", true);
+        }
+        for n in APP_NOTIFICATIONS {
+            let s = cfstr(n);
+            AXObserverAddNotification(obs, app.el.0, s.0, std::ptr::null_mut());
+        }
+        let src = AXObserverGetRunLoopSource(obs);
+        CFRunLoopAddSource(CFRunLoopGetCurrent(), src, kCFRunLoopDefaultMode);
+        Some(Observed { _observer: observer })
+    }
+}
+
+pub fn focused_app_pid() -> Option<i32> {
+    let sw = system_wide();
+    match sw.get_element("AXFocusedApplication") {
+        Some(app) => Some(app.pid()),
+        None => super::system::front_window_pid().or_else(super::system::frontmost_pid),
+    }
+}
+
+pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBool>) -> std::io::Result<()> {
+    std::thread::Builder::new().name("ax-events".into()).spawn(move || {
+        SINK.with(|s| *s.borrow_mut() = Some(sink.clone()));
+        // Cap every AX IPC at 400ms so a hung app can never freeze Speechyaap
+        // (NVDA needs a watchdog thread for this).
+        unsafe { AXUIElementSetMessagingTimeout(system_wide().el.0, 0.4) };
+        let mut observed: HashMap<i32, Observed> = HashMap::new();
+        let mut notify_checked = Instant::now() - Duration::from_secs(60);
+        let mut banner_poll = Instant::now();
+        let mut banners_seen: Option<Vec<String>> = None;
+        let mut current_pid: Option<i32> = None;
+        let mut last_focus = None;
+        let mut last_focus_check = Instant::now();
+        let mut last_mouse: Option<(i64, i64)> = None;
+        let mut last_mouse_key = 0u64;
+        let mut last_mouse_check = Instant::now();
+        while !stop.load(Ordering::Relaxed) {
+            let pid = focused_app_pid();
+            if pid != current_pid {
+                current_pid = pid;
+                ACTIVE_PID.with(|active| active.set(pid));
+                last_focus = None;
+                if let Some(pid) = pid {
+                    if let std::collections::hash_map::Entry::Vacant(e) = observed.entry(pid) {
+                        if let Some(o) = observe_app(pid) {
+                            e.insert(o);
+                        }
+                    }
+                    let app = application(pid);
+                    let win = app.get_element("AXFocusedWindow").map(|w| Arc::new(w) as Node);
+                    let _ = sink.send(AppEvent::Foreground { window: win, app: app.get_string("AXTitle") });
+                    if let Some(f) = app.get_element("AXFocusedUIElement") {
+                        last_focus = Some(speechyaap_core::model::Accessible::key(&f));
+                        let _ = sink.send(AppEvent::Focus(Arc::new(f)));
+                    }
+                }
+                // Drop observers for apps that have quit (keeps memory flat).
+                if observed.len() > 32 {
+                    observed.retain(|p, _| Some(*p) == current_pid || unsafe { libc_kill0(*p) });
+                }
+            }
+            // Notification banners come from their own process: watch it
+            // (and again if it restarts).
+            if notify_checked.elapsed() > Duration::from_secs(20) {
+                notify_checked = Instant::now();
+                let pid = std::process::Command::new("pgrep").args(["-x", "NotificationCenter"]).output().ok()
+                    .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next().and_then(|l| l.trim().parse::<i32>().ok()));
+                if let Some(pid) = pid {
+                    NOTIFY_PID.with(|p| p.set(Some(pid)));
+                    if let std::collections::hash_map::Entry::Vacant(e) = observed.entry(pid) {
+                        if let Some(o) = observe_app(pid) {
+                            e.insert(o);
+                        }
+                    }
+                }
+            }
+            // Banners do not always announce their window: look for new
+            // Notification Center windows twice a second.
+            if banner_poll.elapsed() >= Duration::from_millis(500) {
+                banner_poll = Instant::now();
+                if let Some(pid) = NOTIFY_PID.with(|p| p.get()) {
+                    // Banners appear inside Notification Center's lasting
+                    // window: read the text that is new since the last look.
+                    let wins: Vec<Node> = application(pid).get("AXWindows").map(|v| v.array().into_iter().filter(|c| c.is_element()).map(MacNode::node).collect()).unwrap_or_default();
+                    let now: Vec<String> = wins.iter().map(banner_text).filter(|t| !t.is_empty()).collect();
+                    if let Some(before) = &banners_seen {
+                        for t in now.iter().filter(|t| !before.contains(t)) {
+                            let _ = sink.send(AppEvent::Announcement(t.clone(), Politeness::Assertive));
+                        }
+                    }
+                    banners_seen = Some(now);
+                }
+            }
+            unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 0) };
+
+            // Some applications change keyboard focus without posting AX notifications.
+            // Compare identities before queuing work on the speech thread.
+            if last_focus_check.elapsed() >= Duration::from_millis(180) {
+                last_focus_check = Instant::now();
+                // Open and Save dialogs, and other out-of-process views, belong
+                // to another process: the app reports no focus of its own,
+                // the system-wide element finds it.
+                let focus = current_pid
+                    .and_then(|pid| application(pid).get_element("AXFocusedUIElement"))
+                    .or_else(|| system_wide().get_element("AXFocusedUIElement"));
+                if let Some(f) = focus {
+                    let owner = f.pid();
+                    GUEST_PID.with(|g| g.set((Some(owner) != current_pid).then_some(owner)));
+                    if Some(owner) != current_pid && owner > 0 {
+                        if let std::collections::hash_map::Entry::Vacant(e) = observed.entry(owner) {
+                            if let Some(o) = observe_app(owner) {
+                                e.insert(o);
+                            }
+                        }
+                    }
+                    let key = speechyaap_core::model::Accessible::key(&f);
+                    if last_focus != Some(key) {
+                        last_focus = Some(key);
+                        let _ = sink.send(AppEvent::Focus(Arc::new(f)));
+                    }
+                } else {
+                    last_focus = None;
+                }
+            }
+
+            if follow_mouse.load(Ordering::Relaxed) && last_mouse_check.elapsed() > Duration::from_millis(100) {
+                last_mouse_check = Instant::now();
+                if let Some((x, y)) = mouse_location() {
+                    let k = (x as i64, y as i64);
+                    if last_mouse != Some(k) {
+                        last_mouse = Some(k);
+                        if let Some(n) = element_at(x, y) {
+                            use speechyaap_core::model::Accessible;
+                            let key = n.key();
+                            if key != last_mouse_key {
+                                last_mouse_key = key;
+                                let _ = sink.send(AppEvent::MouseOver(Arc::new(n)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })?;
+    Ok(())
+}
+
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+unsafe fn libc_kill0(pid: i32) -> bool {
+    kill(pid, 0) == 0
+}
+
+pub fn mouse_location() -> Option<(f64, f64)> {
+    unsafe {
+        let e = CGEventCreate(std::ptr::null());
+        if e.is_null() {
+            return None;
+        }
+        let p = CGEventGetLocation(e);
+        CFRelease(e as CFTypeRef);
+        Some((p.x, p.y))
+    }
+}
+
+pub fn element_at(x: f64, y: f64) -> Option<MacNode> {
+    let sw = system_wide();
+    let mut out: AXUIElementRef = std::ptr::null();
+    unsafe {
+        if AXUIElementCopyElementAtPosition(sw.el.0, x as f32, y as f32, &mut out) == kAXErrorSuccess {
+            CF::owned(out).map(|el| MacNode { el })
+        } else {
+            None
+        }
+    }
+}

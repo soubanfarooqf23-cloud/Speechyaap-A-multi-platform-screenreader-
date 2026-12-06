@@ -1,0 +1,13 @@
+[package]
+name = "speechyaap-eci-host"
+description = "Out-of-process host for the Eloquence ECI engine (build as 32-bit for 32-bit eci.dll)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libloading.workspace = true
+
+[dev-dependencies]
+speechyaap-core.workspace = true
+speechyaap-speech.workspace = true

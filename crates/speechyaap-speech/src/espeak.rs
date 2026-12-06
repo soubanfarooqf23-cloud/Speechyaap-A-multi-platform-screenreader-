@@ -1,0 +1,83 @@
+//! eSpeak NG via its command-line tool (the same engine NVDA bundles).
+//! Used as the universal fallback on every OS.
+
+use speechyaap_core::speech::{Synth, VoiceInfo};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+
+pub struct Espeak {
+    exe: String,
+    child: Mutex<Option<Child>>,
+    voice: String,
+    rate: u8,
+    pitch: u8,
+    volume: u8,
+}
+
+impl Espeak {
+    pub fn new() -> Option<Self> {
+        ["espeak-ng", "espeak"].into_iter().find_map(|exe| {
+            let ok = Command::new(exe).arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok();
+            ok.then(|| Espeak { exe: exe.into(), child: Mutex::new(None), voice: "en".into(), rate: 50, pitch: 50, volume: 100 })
+        })
+    }
+}
+
+impl Synth for Espeak {
+    fn name(&self) -> &str {
+        "espeak"
+    }
+    fn speak(&mut self, text: &str) {
+        self.cancel();
+        // NVDA maps 0..100 to roughly 80..450 wpm for eSpeak.
+        let wpm = 80 + self.rate as u32 * 37 / 10;
+        let child = Command::new(&self.exe)
+            .args(["-s", &wpm.to_string(), "-p", &self.pitch.to_string(), "-a", &(self.volume as u32 * 2).to_string()])
+            .args(["-v", &self.voice, "--", text])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        *self.child.lock().unwrap() = child.ok();
+    }
+    fn cancel(&mut self) {
+        if let Some(mut c) = self.child.lock().unwrap().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+    fn is_speaking(&self) -> bool {
+        let mut guard = self.child.lock().unwrap();
+        let running = guard.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+        if !running {
+            *guard = None;
+        }
+        running
+    }
+    fn voices(&self) -> Vec<VoiceInfo> {
+        let Ok(out) = Command::new(&self.exe).arg("--voices").output() else { return vec![] };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .skip(1)
+            .filter_map(|l| {
+                let cols: Vec<&str> = l.split_whitespace().collect();
+                (cols.len() >= 4).then(|| VoiceInfo { id: cols[1].into(), name: cols[3].into(), language: cols[1].into() })
+            })
+            .collect()
+    }
+    fn set_voice(&mut self, id: &str) -> bool {
+        self.voice = id.into();
+        true
+    }
+    fn voice(&self) -> String {
+        self.voice.clone()
+    }
+    fn set_rate(&mut self, r: u8) {
+        self.rate = r;
+    }
+    fn set_pitch(&mut self, p: u8) {
+        self.pitch = p;
+    }
+    fn set_volume(&mut self, v: u8) {
+        self.volume = v;
+    }
+}
