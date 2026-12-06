@@ -1121,6 +1121,35 @@ pub fn run(audible: Option<Box<dyn Synth>>) -> Report {
     let _ = std::fs::remove_dir_all(&addon_dir);
     step(&mut app, cmd(C::AddonsReload, 0));
 
+    // Regression: a toggle button whose accessibility press is accepted but
+    // silently ignored -- Google Meet's microphone and camera are aria-pressed
+    // buttons Chrome reports as toggles. The press returns success yet nothing
+    // toggles, so Speechyaap must notice the state never changed and click it
+    // for real, exactly as it already does for a plain ignored button.
+    let meet_mic = node(Role::ToggleButton, "Turn off microphone");
+    meet_mic.info.lock().unwrap().bounds = Some(speechyaap_core::model::Rect { x: 100.0, y: 200.0, w: 20.0, h: 20.0 });
+    *platform.focus.lock().unwrap() = Some(meet_mic.clone());
+    step(&mut app, AppEvent::Focus(meet_mic.clone()));
+    step(&mut app, cmd(C::NavToFocus, 0));
+    platform.injected.lock().unwrap().clear();
+    step(&mut app, cmd(C::Activate, 0));
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_millis(2500) {
+        if let Ok(e) = rx.recv_timeout(Duration::from_millis(50)) {
+            let done = matches!(&e, AppEvent::ActivateCheck(n, ..) if n.key() == meet_mic.key());
+            app.handle(e);
+            if done {
+                break;
+            }
+        }
+    }
+    let clicked = platform.injected.lock().unwrap().iter().any(|i| matches!(i, SyntheticInput::Click { .. }));
+    expect(
+        "ignored toggle (Google Meet mic) is clicked for real",
+        vec![format!("{} {}", *meet_mic.activated.lock().unwrap() >= 1, clicked)],
+        &|t| t == "true true",
+    );
+
     let s = step(&mut app, cmd(C::CycleSpeechMode, 0));
     expect("speech mode beeps", s, &|t| t == "speech mode beeps");
     step(&mut app, cmd(C::CycleSpeechMode, 0));
