@@ -2572,10 +2572,18 @@ impl App {
             }
             return;
         }
-        // Toggles report their own new state; never press them twice.
-        if matches!(role, Role::CheckBox | Role::RadioButton | Role::Switch | Role::ToggleButton | Role::MenuItem | Role::ComboBox | Role::MenuButton) {
+        // Menus and combo boxes open a transient popup; a delayed click at the
+        // old location would dismiss it or hit the wrong item, so trust their
+        // accessibility press and never verify it.
+        if matches!(role, Role::MenuItem | Role::ComboBox | Role::MenuButton) {
             return;
         }
+        // Toggles (checkbox, switch, radio, aria-pressed buttons) are verified
+        // like any other control. Many web toggles -- Google Meet's microphone
+        // and camera among them -- accept the accessibility press and silently
+        // ignore it, leaving the state unchanged. on_activate_check clicks them
+        // for real only when the state did not change, so a toggle the press
+        // already flipped is never pressed a second time.
         let (tx, n) = (self.tx.clone(), node.clone());
         let _ = std::thread::Builder::new().name("activate-check".into()).spawn(move || {
             std::thread::sleep(Duration::from_millis(700));
