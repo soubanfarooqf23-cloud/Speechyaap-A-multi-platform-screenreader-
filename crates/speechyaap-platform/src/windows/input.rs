@@ -125,13 +125,6 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                 false
             }
         };
-        // A Speechyaap key whose key-up was missed (secure desktop, UAC) must not stay held.
-        if down && !repeat && !router.config.speechyaap_keys.contains(&key) && router.has_held_keys() {
-            router.reconcile_held(|k| {
-                let Some((v, _)) = vk_for(k) else { return true };
-                unsafe { (GetAsyncKeyState(v as i32) as u16 & 0x8000) != 0 }
-            });
-        }
         let mods = mods_now();
         let text = if down { typed_char(vk, mods) } else { None };
         router.handle(KeyEvent { key, down, mods, text, repeat })

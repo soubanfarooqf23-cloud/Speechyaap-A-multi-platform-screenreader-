@@ -177,9 +177,12 @@ fn capture(mut dev: Device, vdev: &mut Option<evdev::uinput::VirtualDevice>, rou
         };
         let batch: Vec<InputEvent> = events.collect();
         // A missed key-up (device reset) must not leave the Speechyaap key held.
+        // Keys in this batch are left alone: the kernel state already includes
+        // their key-ups, which the router must still see.
         if router.has_held_keys() {
             if let Ok(state) = dev.get_key_state() {
-                router.reconcile_held(|k| key_is_down(&state, k));
+                let in_batch: Vec<Key> = batch.iter().filter(|e| e.event_type() == EventType::KEY).map(|e| map_key(e.code())).collect();
+                router.reconcile_held(|k| in_batch.contains(&k) || key_is_down(&state, k));
             }
         }
         let mut out: Vec<InputEvent> = vec![];
