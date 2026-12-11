@@ -276,7 +276,17 @@ impl Player {
     }
 
     pub fn push(&self, s: &[f32], volume: f32) {
+        self.push_if(s, volume, || true);
+    }
+
+    /// Like `push`, but re-checks `still_current` under the queue lock (the one
+    /// `clear` takes), so a cancel in between cannot let stale audio through.
+    /// Returns whether the samples were queued.
+    pub fn push_if(&self, s: &[f32], volume: f32, still_current: impl Fn() -> bool) -> bool {
         let mut q = self.q.lock_ok();
+        if !still_current() {
+            return false;
+        }
         if !self.playing.load(Ordering::SeqCst) {
             // Start the stall clock from the first sample, not the last
             // callback of a previous utterance.
@@ -289,6 +299,7 @@ impl Player {
         drop(q);
         // Resume a paused stream now rather than at the next 100 ms tick.
         self.wake.notify();
+        true
     }
 
     pub fn clear(&self) {

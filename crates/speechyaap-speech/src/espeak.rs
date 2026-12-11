@@ -3,6 +3,7 @@
 
 use speechyaap_core::LockExt;
 use speechyaap_core::speech::{Synth, VoiceInfo};
+use std::io::Write;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
@@ -32,13 +33,29 @@ impl Synth for Espeak {
         self.cancel();
         // NVDA maps 0..100 to roughly 80..450 wpm for eSpeak.
         let wpm = 80 + self.rate as u32 * 37 / 10;
+        // Text goes on stdin: argv has a length limit (E2BIG) and cannot hold NUL.
+        let text = text.replace('\0', "");
         let child = Command::new(&self.exe)
             .args(["-s", &wpm.to_string(), "-p", &self.pitch.to_string(), "-a", &(self.volume as u32 * 2).to_string()])
-            .args(["-v", &self.voice, "--", text])
+            .args(["-v", &self.voice, "--stdin"])
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
-        *self.child.lock_ok() = child.ok();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                log::warn!("espeak: could not start {}: {e}", self.exe);
+                return;
+            }
+        };
+        // Write from a thread so a long text never blocks the speech thread.
+        if let Some(mut si) = child.stdin.take() {
+            std::thread::spawn(move || {
+                let _ = si.write_all(text.as_bytes());
+            });
+        }
+        *self.child.lock_ok() = Some(child);
     }
     fn cancel(&mut self) {
         if let Some(mut c) = self.child.lock_ok().take() {
