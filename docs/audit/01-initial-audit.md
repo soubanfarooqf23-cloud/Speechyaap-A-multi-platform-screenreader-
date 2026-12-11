@@ -1,0 +1,110 @@
+# Speechyaap — Initial Engineering Audit (Phase 1–2)
+
+Date: 2026-12-11 · Scope: working tree at `cb5ea4a` + uncommitted changes (23 files, new `core/src/sync.rs`).
+Method: Opus-led; architecture trace by researcher (Haiku), three independent read-only bug audits by
+reviewer (Sonnet) agents; every P1/P2 claim below re-checked by Opus against the code.
+
+## Baseline (measured 2026-12-11, macOS arm64)
+
+| Check | Result |
+|---|---|
+| `cargo test --workspace` | 96 unit tests, all pass |
+| `cargo clippy --workspace --all-targets` (macOS) | 0 warnings |
+| `cargo clippy --workspace --target x86_64-pc-windows-msvc` | 0 warnings (compile only; no Windows machine) |
+| `cargo build --release -p speechyaap-app` | OK, 3.3 MB binary |
+| `cargo audit` | **not run** — cargo-audit not installed |
+| Real-app e2e (macOS / Linux Docker / Firefox), selftest | **not re-run** in this phase |
+| Windows runtime, NVDA/Orca/VoiceOver interop | **never tested on real hardware** |
+
+## Architecture: accessibility event → speech
+
+```
+Launcher (supervise, main.rs:258) ──spawn──> Worker (--worker)
+  OS events ─┬ macOS: AXObserver cb (events.rs:56) + 180 ms focus poll, thread "ax-events"
+             ├ Windows: UIA handlers + foreground thread (windows/mod.rs:58)
+             └ Linux: AT-SPI D-Bus signal thread (atspi.rs:440)
+        └──> EventSink ──mpsc<AppEvent>──> App::run (app.rs:355, single thread)
+                                             └ on_focus (app.rs:842): walks ancestors (sync AX/UIA calls),
+                                               builds text (speak_object), say_now → speak_interrupt
+  Keys: CGEventTap / WH_KEYBOARD_LL / evdev grab → InputRouter::handle (router.rs:178)
+        → keymap lookup → AppEvent::Command / KeyPassed / KeyActivity (→ cancel speech)
+SpeechManager (manager.rs) ──mpsc<Msg>──> speech thread `run` (queue, priority, watchdog)
+        → Synth: eloquence (eci-host subprocess) | neural (sherpa-onnx + cpal Player) | native | espeak | speechd
+```
+
+Strengths: speech is fully decoupled from event handling (fixed tiny latency to synth call);
+process supervisor restarts a crashed worker; macOS tap re-enables after timeout, all FFI callbacks
+are wrapped in `catch_unwind`; CF retain/release discipline is correct; AX messaging timeout is
+process-wide 0.4 s; poison-tolerant locks (`LockExt`) are being rolled out; clippy-clean.
+
+Weaknesses / high-risk areas: (1) one single-threaded App loop makes synchronous IPC to other apps;
+(2) several "silent death" paths where a component dies and nothing notices (synth host, Linux key
+thread, router sink, supervisor); (3) resource lifetimes of synth/audio threads; (4) test suite is
+mostly unit + selftest; Windows has never run.
+
+## Bug register
+
+Status: **C** = confirmed by Opus in code, **S** = suspected (plausible, needs repro).
+
+| ID | P | OS | Component | Status | Summary |
+|---|---|---|---|---|---|
+| APP-2 | **P1** | all | supervisor `main.rs:295` | C | After 6 crashes/min supervisor exits silently; no backoff, nothing spoken → user loses screen reader with no indication. |
+| CORE-1 | **P1** | all | router `router.rs:174` | C | `send` ignores a dead receiver; bound keys still return `Swallow` → if App loop dies, all Speechyaap keys (and CapsLock chords) are eaten. |
+| CORE-2 | **P1** | win/linux | Eloquence `eci.rs:143-180` | C | eci-host process death is never detected or respawned; `is_speaking()` returns false so utterances are silently dropped forever. |
+| PLAT-4 | **P1** | linux | evdev `linux/input.rs:144,166` | C | Any `fetch_events` error (unplug, resume) ends key capture permanently; no `catch_unwind` around `router.handle`; no hot-plug. |
+| APP-1 | **P1** | mac (app-dependent) | `app.rs:1453 on_caret`, `ax.rs:466` | C (code) / S (reach) | Real password value is stored for PasswordEdit; `on_caret`, review and braille have no protected-field guard → may speak/buffer password if an app exposes it. Also DevInfo logs it (APP-6). |
+| CORE-4 | P2 | all | `audio.rs:84` Player | C | "audio-out" thread loops forever, owns cpal stream, `Player` has no `Drop` → each neural voice/language switch/restart leaks a thread + output stream. |
+| CORE-3 | P2 | win/linux | `eci.rs:185` Drop | C | `child.wait()` with no timeout on the speech thread → hung host freezes all speech on voice switch/shutdown. Error paths in `spawn_with` leak the child. |
+| CORE-7 | P2 | all | watchdog `manager.rs:370` | C | Deadline assumes ≥8 chars/s; slow rates (≈6–7 chars/s) cancel long utterances mid-sentence. |
+| APP-4 | P2 | all | `config.rs:282` | C | Parse error → defaults, and next save overwrites the user's file; no `.bad` / `.bak`. |
+| APP-5 | P2 | all | `logger.rs:34` | C | Log rotates only at startup → unbounded growth in long sessions. |
+| APP-6 | P2 | all | DevInfo `app.rs:1867` | C | Developer info (incl. password field value) written to log and clipboard. |
+| PLAT-1 | P2 | mac | `events.rs:212` | C | `AXObserverAddNotification` result ignored; a slow-starting app whose registration fails never gets value/caret events. |
+| APP-3 | P2 | unix | `main.rs:645` | S | `replaced_by_another` trusts `kill(pid,0)`; pid reuse can suppress restart after a crash. |
+| APP-7 | P2 | all | App loop `app.rs:842` | S | Ancestor walk = up to MAX_DEPTH sequential IPC calls (each ≤0.4 s on mac) on the only event thread; hung app ⇒ multi-second freeze. (Original claim "no per-app AX timeout" was **rejected**: system-wide timeout is process-global.) |
+| PLAT-2/3 | P2 | linux | `atspi.rs:16,455` | S | Session-bus `GetAddress` has no timeout; blocking `app_name()` on event thread. |
+| PLAT-6 | P2 | win | `uia.rs:78` | S | No UIA Connection/Transaction timeout set. |
+| PLAT-7 | P2 | win | `windows/input.rs` | S | LL hook silently removed if callback exceeds LowLevelHooksTimeout; no reinstall. Minor: `DOWN.lock_ok()`/`typed_char` outside `catch_unwind`. |
+| CORE-5/6 | P2 | all/linux | audio start, speechd | S | No retry when output device absent at launch; speechd stale replies, no reconnect, up to 4 s blocking on speech thread. |
+| ROUTER-HELD | P2 | win/linux | `router.rs` | S | `reset_held_keys` only called on macOS; a missed CapsLock key-up on Win/Linux makes every key a swallowed chord. |
+| APP-8/9 | P3 | unix | signals, pid file | C | Non-async-signal-safe handler; pid-file check-then-write race (≤1 s double speech). |
+| PLAT-5/8/9 | P3 | linux/mac | grab, run-loop source, brlapi | S/C | Stuck key at grab; leaked run-loop sources; brlapi framing desync on >64 KB packet. |
+| CORE-8..16 | P3 | various | speech | S | Multi-language Now race, idle flag race, speechd non-ASCII slice, espeak argv limit, O(n²) chunker, cancel/stale-audio races, history lock held during observer, host orphan. |
+
+## Prioritized execution plan
+
+Each item: Sonnet implements with a regression test → `cargo test` + clippy (mac + windows target) →
+Opus reviews diff → selftest / relevant e2e → mark resolved.
+
+1. **Batch A — "never leave the user without control or speech" (P1):** CORE-1, APP-2, CORE-2 (+CORE-3),
+   PLAT-4, ROUTER-HELD. All unit-testable except PLAT-4 (Linux Docker).
+2. **Batch B — privacy (P1/P2):** APP-1 + APP-6: protected-field guard in on_caret / review / braille / DevInfo; stop storing plaintext.
+3. **Batch C — robustness (P2):** CORE-4, CORE-7, APP-4, APP-5, PLAT-1, APP-3.
+4. **Batch D — performance baseline then fix:** measure key→speech and focus→speech with `SPEECHYAAP_LATENCY`,
+   RSS/CPU idle; then APP-7 (stale focus work), PLAT-2/3/6.
+5. **Batch E — P3 cleanup**, `cargo audit` (needs install approval), docs (compat matrix, test strategy).
+
+Out of reach from this machine: real Windows, Orca on a desktop session, NVDA interop, blind-user testing — will be listed as unverified, not passed.
+
+## Batch A + B results (2026-12-11)
+
+Workflow: Sonnet developer per batch in isolated worktrees → Opus diff review → merged to `main` → full verification.
+
+| ID | Status | Commit | Notes |
+|---|---|---|---|
+| CORE-1 (re-scoped) | **Fixed** | 1e4ca69 | Reported "dead receiver" is near-unreachable (App runs on main thread; its death exits the process). Real risk is a *hung* loop: router now fails open (passes all keys) after 3 s busy; `loop-watchdog` exits the worker after 20 s so the supervisor restarts it. Dead receiver also fails open. |
+| APP-2 | **Fixed** | 4c2ac77, 7787052 | Exponential backoff 2→60 s forever, spoken via OS voice (`say` / PowerShell SAPI with CREATE_NO_WINDOW / spd-say→espeak). |
+| APP-3 | **Fixed** | 4c2ac77 | `replaced_by_another` ignores the exited child's pid and verifies `--worker` via ps. |
+| CORE-2, CORE-3 | **Fixed** | 4c2ac77 | eci-host death detected, respawned ≤1×/5 s with voice/rate/pitch/volume/params restored; Drop bounded to 500 ms then kill; error paths reap the child. Unit tests with fake hosts. CORE-16 rejected (host already exits on stdin EOF). |
+| PLAT-4 | **Fixed (compile + unit only)** | 1e4ca69, f39c72e | catch_unwind around router; failed device released; 2 s hot-plug rescan; own virtual keyboard excluded. |
+| ROUTER-HELD | **Partly fixed** | 1e4ca69, f39c72e | Linux reconciles held keys with kernel state (keys in the current batch excluded — Opus caught a regression that would have broken double-tap CapsLock). **Windows reconcile removed by Opus**: GetAsyncKeyState does not reflect keys the LL hook swallowed, so it would have broken all CapsLock chords. Windows missed key-up (secure desktop) remains **open**. |
+| PLAT-7 (minor part) | **Fixed** | 1e4ca69 | Windows hook state/typed_char now inside catch_unwind. Hook-removal watchdog still open. |
+| APP-1, APP-6 | **Fixed** | 75a4699 | Platform masks password value and `text()` (char count preserved; caret offsets are char offsets on all platforms, verified). App guards: on_caret, value change, review, CurrentLine/Selection, read-from-caret, DevInfo. Selftest check with plaintext fake node. |
+
+Verification on merged `main` (7799a5c):
+- macOS: `cargo test --workspace` 104 pass; clippy `-D warnings` clean; `speechyaap --selftest` **204/204 pass**.
+- Windows: `cargo clippy --target x86_64-pc-windows-msvc -D warnings` clean. **No runtime test.**
+- Linux (Docker): `cargo test --workspace` pass; `ci/linux-e2e.sh` 6/6 pass. Clippy not in image. evdev code compiled but **not exercised** (no input devices in container).
+- Not run: macOS real-app e2e (drives the user's live desktop), VoiceOver/NVDA/Orca interop.
+
+Open from A/B: Windows missed key-up after secure desktop; Windows LL-hook removal watchdog; Linux hot-plug polls `evdev::enumerate()` every 2 s (inotify would be cheaper); a permanently failing uinput would re-grab every 2 s.
