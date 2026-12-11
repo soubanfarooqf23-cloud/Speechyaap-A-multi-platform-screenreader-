@@ -166,3 +166,30 @@ responsive apps, and hung apps are bounded by the 0.4 s AX timeout + the 3 s key
 - Windows/Linux performance not measured.
 
 Verification on `main` (e388f12): 113+ unit tests pass, clippy clean (macOS + Windows target), selftest 204/204, Linux Docker unit + e2e 6/6.
+
+## Batch E results (2026-12-11)
+
+| ID | Status | Commit | Notes |
+|---|---|---|---|
+| ROUTER-HELD (Windows) | **Fixed (compile only)** | a926a27 | Foreground thread checks the input desktop every ~300 ms; secure desktop (UAC / Ctrl+Alt+Del / lock) → Default resets held Speechyaap keys. GetAsyncKeyState deliberately not used. |
+| PLAT-7 | **Fixed (compile only)** | a926a27, 552afb2 | 5 s timer on the hook thread; if GetLastInputInfo is >1 s newer than the last hook callback, the LL hook is reinstalled (logged at debug: mouse input also triggers it). |
+| PLAT-6 | **Fixed (compile only)** | a926a27 | IUIAutomation6 Connection/Transaction timeouts 1 s / 2 s. |
+| CORE-8 | **Fixed** | 46eafad | One message per utterance; Now cancels once, runs queued in order. Test (20 iterations). |
+| CORE-9 | **Fixed** | 46eafad | Pending-message counter; `is_idle` = no pending && idle. Test is weak (race not deterministic). |
+| CORE-11 | **Fixed** | 46eafad | eSpeak text via `--stdin`, NULs stripped, spawn failure logged. Linux e2e passes with it. |
+| CORE-12 | **Fixed** | 46eafad | Linear chunker; CJK punctuation breaks; 200-char hard split only when no break (soft limit 120 unchanged). Test. |
+| CORE-13 | **Fixed** | 46eafad | `Player::push_if` checks generation under the queue lock. No test (needs real engine). |
+| APP-8 | **Fixed** | 0180522 | Signal handler only stores an atomic; watchdog thread sends Quit. |
+| APP-9 | **Fixed** | 0180522 | `flock` on speechyaap.pid.lock around take-over + pid write. |
+| PLAT-2 | **Fixed** | 0180522 | Session-bus connection 2 s method timeout. Compiled + Linux e2e. |
+| PLAT-5 | **Fixed** | 0180522 | Wait ≤1 s for no keys down before evdev grab. Compiled; not exercised (no input devices in Docker). |
+| PLAT-9 | **Fixed** | 0180522 | brlapi oversized packets drained; 1 s write timeout. Test with 70 000-byte packet. |
+
+Verification on `main` (dc02e15): macOS 119 unit tests, clippy clean (macOS + Windows target), selftest 204/204;
+Linux Docker 114 unit tests, e2e 6/6. macOS real-app e2e not re-run (user active, VoiceOver on, Safari open).
+
+### Remaining open items
+- MEM-1 (P2): footprint grows with accessibility activity; cause not found (see Batch D).
+- macOS real-app e2e on the final build; Windows runtime testing of everything Windows-specific; VoiceOver/NVDA/Orca interop; blind-user testing.
+- `cargo audit` not run (tool not installed; awaiting approval).
+- CORE-14 (ECI "E" vs next "B" flag race), CORE-5/6 (audio start retry, speechd reconnect), TEST-1 (linux-e2e not re-entrant), Linux hot-plug via inotify instead of 2 s polling.
