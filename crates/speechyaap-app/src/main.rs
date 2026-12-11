@@ -893,6 +893,47 @@ fn bench(cfg: &Config) {
         println!("neural voice: time to first audio (ms) for typical announcements: {firsts:?}");
     }
 
+    // 5. Audio output: first callback after a push while the stream runs; with
+    // BENCH_AUDIO_CPU also the stream's CPU cost (ours + coreaudiod) and the
+    // first callback after an idle pause (takes about a minute).
+    if let Ok(p) = speechyaap_speech::audio::Player::new() {
+        let quiet = vec![0.0f32; 2205];
+        let first_cb = |p: &speechyaap_speech::audio::Player| {
+            let pushed = p.since_start();
+            p.push(&quiet, 0.0);
+            let t0 = Instant::now();
+            while p.last_callback() <= pushed && t0.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            t0.elapsed()
+        };
+        first_cb(&p);
+        let warm: Vec<_> = (0..5).map(|_| { std::thread::sleep(Duration::from_millis(200)); first_cb(&p) }).collect();
+        println!("audio first callback after push (stream running): {warm:?}");
+        if std::env::var_os("BENCH_AUDIO_CPU").is_some() {
+            let cpu = |pid: &str| std::process::Command::new("ps").args(["-o", "time=", "-p", pid]).output().ok()
+                .and_then(|o| { let t = String::from_utf8_lossy(&o.stdout).trim().to_string(); let (m, s) = t.split_once(':')?; Some(m.parse::<f64>().ok()? * 60.0 + s.parse::<f64>().ok()?) })
+                .unwrap_or(0.0);
+            let me = std::process::id().to_string();
+            let ca = std::process::Command::new("pgrep").args(["-x", "coreaudiod"]).output().ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+            let both = || cpu(&me) + if ca.is_empty() { 0.0 } else { cpu(&ca) };
+            let c0 = both();
+            for _ in 0..20 {
+                p.push(&quiet[..10], 0.0);
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            let c1 = both();
+            std::thread::sleep(speechyaap_speech::audio::IDLE_PAUSE + Duration::from_secs(1));
+            let c2 = both();
+            std::thread::sleep(Duration::from_secs(20));
+            let c3 = both();
+            let cold = first_cb(&p);
+            println!("audio CPU (this process + coreaudiod): stream running {:.2} s / 20 s; paused {:.2} s / 20 s", c1 - c0, c3 - c2);
+            println!("audio first callback after an idle pause: {cold:?}");
+        }
+    }
+
     println!("resident memory: start {} KB, after benchmarks {} KB", rss0.unwrap_or(0), rss_kb().unwrap_or(0));
 }
 

@@ -42,7 +42,10 @@ fn write_frame<T: Copy>(frame: &mut [T], v: f32, conv: impl Fn(f32) -> T) {
 }
 
 /// Idle time with nothing queued before the device stream is paused.
-const IDLE_PAUSE: Duration = Duration::from_secs(3);
+/// Silence before the output stream is paused. An open stream costs ~9% of a core
+/// in coreaudiod (measured); resuming adds ~30 ms to the next sound, so the
+/// stream stays warm through normal pauses in navigation.
+pub const IDLE_PAUSE: Duration = Duration::from_secs(30);
 
 /// Wakes the audio-out thread early when samples arrive.
 #[derive(Default)]
@@ -261,6 +264,15 @@ impl Player {
 
     pub fn set_source_rate(&self, hz: u32) {
         self.source_rate.store(hz, Ordering::Relaxed);
+    }
+
+    /// When the device last asked for audio (since the player started); used by `--bench`.
+    pub fn last_callback(&self) -> Duration {
+        Duration::from_millis(self.last_cb.load(Ordering::Relaxed))
+    }
+
+    pub fn since_start(&self) -> Duration {
+        self.epoch.elapsed()
     }
 
     pub fn push(&self, s: &[f32], volume: f32) {
