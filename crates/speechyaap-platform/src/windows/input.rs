@@ -191,9 +191,10 @@ pub fn spawn(router: Arc<InputRouter>) -> Result<(), String> {
                     if GetLastInputInfo(&mut li).as_bool()
                         && speechyaap_core::router::hook_looks_dead(li.dwTime, LAST_HOOK_TICK.load(Ordering::Relaxed))
                     {
-                        // Mouse input also advances last-input time, so this
-                        // can be a harmless reinstall.
-                        log::warn!("keyboard hook silent while input continues; reinstalling");
+                        // Mouse input also advances last-input time, so this is
+                        // usually a harmless reinstall: debug only, or the log
+                        // fills every 5 s while the mouse moves.
+                        log::debug!("keyboard hook silent while input continues; reinstalling");
                         let _ = UnhookWindowsHookEx(hhook);
                         if let Ok(h) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), hmod, 0) {
                             hhook = h;
