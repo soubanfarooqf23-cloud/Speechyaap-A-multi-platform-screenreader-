@@ -312,23 +312,27 @@ pub fn chunks(text: &str) -> Vec<String> {
     const SOFT: usize = 120;
     // The first chunk decides how soon speech starts: keep it short.
     const FIRST: usize = 48;
+    const HARD_MAX: usize = 200;
     let mut out: Vec<String> = vec![];
     let mut cur = String::new();
+    let mut len = 0usize;
     for c in text.chars() {
         cur.push(c);
-        let len = cur.chars().count();
+        len += 1;
         let limit = if out.is_empty() { FIRST } else { SOFT };
-        let hard_break = matches!(c, '.' | '!' | '?' | ';' | '\n') && len > 1;
+        let hard_break = matches!(c, '.' | '!' | '?' | ';' | '\n' | '。' | '！' | '？' | '；') && len > 1;
         // Commas end a chunk too: announcements are comma-joined parts
         // ("Remember me, check box, not checked"), and the first part then
         // starts playing while the rest is synthesized.
-        let soft_break = matches!(c, ',' | ':' | ')') && len >= 8;
-        if hard_break || soft_break || (c == ' ' && len > limit) {
+        let soft_break = matches!(c, ',' | ':' | ')' | '，' | '、' | '：') && len >= 8;
+        // No break char for a long stretch (CJK, URLs): split at the limit.
+        if hard_break || soft_break || (c == ' ' && len > limit) || len >= HARD_MAX {
             let t = cur.trim().to_string();
             if t.chars().any(|c| c.is_alphanumeric()) {
                 out.push(t);
             }
             cur.clear();
+            len = 0;
         }
     }
     let t = cur.trim().to_string();
@@ -381,7 +385,9 @@ unsafe extern "C" fn on_audio(samples: *const f32, n: i32, arg: *mut c_void) -> 
         if st.silent {
             return 1;
         }
-        st.player.push(s, st.volume);
+        if !st.player.push_if(s, st.volume, || st.gen.load(Ordering::SeqCst) == st.my_gen) {
+            return 0;
+        }
         if let Some(t) = SPOKE_AT.lock().unwrap_or_else(|p| p.into_inner()).take() {
             FIRST_AUDIO_US.store(t.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
@@ -443,9 +449,10 @@ fn synth_chunk(engine: &Engine, cache: &mut PhraseCache, chunk: &str, speed: f32
     if let Some(a) = short.then(|| cache.get(chunk, speed)).flatten() {
         if !silent && gen.load(Ordering::SeqCst) == my_gen {
             let f: Vec<f32> = a.iter().map(|x| *x as f32 / 32767.0).collect();
-            player.push(&f, volume);
-            if let Some(t) = SPOKE_AT.lock().unwrap_or_else(|p| p.into_inner()).take() {
-                FIRST_AUDIO_US.store(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+            if player.push_if(&f, volume, || gen.load(Ordering::SeqCst) == my_gen) {
+                if let Some(t) = SPOKE_AT.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                    FIRST_AUDIO_US.store(t.elapsed().as_micros() as u64, Ordering::Relaxed);
+                }
             }
         }
         return;
@@ -681,6 +688,16 @@ pub fn pretty(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chunking_without_breaks() {
+        let t = std::time::Instant::now();
+        let c = chunks(&"a".repeat(20_000));
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        assert!(c.len() >= 100 && c.iter().all(|c| c.chars().count() <= 200));
+        let c = chunks("今天天气很好。我们去公园玩");
+        assert_eq!(c, vec!["今天天气很好。", "我们去公园玩"]);
+    }
+
     #[test]
     fn chunking() {
         let c = chunks("Hello there. This is a test, with a clause! And more?");

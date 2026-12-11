@@ -54,7 +54,8 @@ type SynthAction = Box<dyn FnOnce(&mut dyn Synth) + Send>;
 pub type SpeechObserver = Box<dyn Fn(&str) + Send>;
 
 enum Msg {
-    Speak { text: String, prio: Priority, tag: usize, lang: String, pitch: Option<u8> },
+    /// One utterance: its (text, language) runs in spoken order.
+    Speak { runs: Vec<(String, String)>, prio: Priority, tag: usize, pitch: Option<u8> },
     Cancel,
     Pause(bool),
     Rate(u8),
@@ -71,6 +72,8 @@ const HISTORY_CAP: usize = 500;
 pub struct SpeechManager {
     tx: mpsc::Sender<Msg>,
     idle: Arc<AtomicBool>,
+    /// Speak messages sent but not yet received by the speech thread.
+    pending: Arc<AtomicUsize>,
     /// Tag of the utterance being spoken (say-all progress tracking).
     current_tag: Arc<AtomicUsize>,
     mode: Mutex<SpeechMode>,
@@ -90,14 +93,16 @@ impl SpeechManager {
         let (tx, rx) = mpsc::channel::<Msg>();
         let idle = Arc::new(AtomicBool::new(true));
         let current_tag = Arc::new(AtomicUsize::new(0));
-        let (idle2, tag2) = (idle.clone(), current_tag.clone());
+        let pending = Arc::new(AtomicUsize::new(0));
+        let (idle2, tag2, pend2) = (idle.clone(), current_tag.clone(), pending.clone());
         let handle = thread::Builder::new()
             .name("speech".into())
-            .spawn(move || run(synth, rx, idle2, tag2))
+            .spawn(move || run(synth, rx, idle2, tag2, pend2))
             .expect("spawn speech thread");
         SpeechManager {
             tx,
             idle,
+            pending,
             current_tag,
             mode: Mutex::new(SpeechMode::Talk),
             history: Mutex::new(VecDeque::with_capacity(64)),
@@ -180,7 +185,6 @@ impl SpeechManager {
             _ => {}
         }
         self.record(&text);
-        self.idle.store(false, Ordering::SeqCst);
         let own = self.language.lock_ok().clone();
         let runs = match &own {
             Some(own) => super::lang::detect(&text, own)
@@ -189,10 +193,15 @@ impl SpeechManager {
                 .collect::<Vec<_>>(),
             None => vec![(text, String::new())],
         };
-        // "Now" pushes to the front of the queue, so send its runs last first.
-        let runs: Vec<_> = if prio == Priority::Now || prio == Priority::Next { runs.into_iter().rev().collect() } else { runs };
-        for (text, lang) in runs {
-            let _ = self.tx.send(Msg::Speak { text, prio, tag, lang, pitch: pitch.map(|p| p.min(100)) });
+        self.send_speak(runs, prio, tag, pitch.map(|p| p.min(100)));
+    }
+
+    /// Send one utterance as a single message so priority handling happens once.
+    fn send_speak(&self, runs: Vec<(String, String)>, prio: Priority, tag: usize, pitch: Option<u8>) {
+        self.pending.fetch_add(1, Ordering::SeqCst);
+        self.idle.store(false, Ordering::SeqCst);
+        if self.tx.send(Msg::Speak { runs, prio, tag, pitch }).is_err() {
+            self.pending.fetch_sub(1, Ordering::SeqCst);
         }
     }
 
@@ -233,7 +242,7 @@ impl SpeechManager {
     }
 
     pub fn is_idle(&self) -> bool {
-        self.idle.load(Ordering::SeqCst)
+        self.pending.load(Ordering::SeqCst) == 0 && self.idle.load(Ordering::SeqCst)
     }
     pub fn current_tag(&self) -> usize {
         self.current_tag.load(Ordering::SeqCst)
@@ -276,8 +285,7 @@ impl SpeechManager {
     /// Speak a history entry without adding it to history.
     pub fn speak_history_entry(&self, text: &str) {
         self.cancel();
-        self.idle.store(false, Ordering::SeqCst);
-        let _ = self.tx.send(Msg::Speak { text: text.to_string(), prio: Priority::Now, tag: 0, lang: String::new(), pitch: None });
+        self.send_speak(vec![(text.to_string(), String::new())], Priority::Now, 0, None);
     }
 
     pub fn shutdown(&self) {
@@ -312,7 +320,7 @@ fn utterance_budget(rate: u8, chars: usize) -> Duration {
     Duration::from_millis(4000 + (ms_per_char(rate) * chars as f64) as u64)
 }
 
-fn run(mut synth: Box<dyn Synth>, rx: mpsc::Receiver<Msg>, idle: Arc<AtomicBool>, tag: Arc<AtomicUsize>) {
+fn run(mut synth: Box<dyn Synth>, rx: mpsc::Receiver<Msg>, idle: Arc<AtomicBool>, tag: Arc<AtomicUsize>, pending: Arc<AtomicUsize>) {
     let mut queue: VecDeque<Utt> = VecDeque::new();
     let mut cur_lang = String::new();
     let mut pit = PitchState::default();
@@ -334,7 +342,7 @@ fn run(mut synth: Box<dyn Synth>, rx: mpsc::Receiver<Msg>, idle: Arc<AtomicBool>
                 if let Msg::Rate(v) = &msg {
                     rate = *v;
                 }
-                handle(msg, &mut synth, &mut queue, &mut speaking, &mut paused, &mut pit);
+                handle(msg, &mut synth, &mut queue, &mut speaking, &mut paused, &mut pit, &pending);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
@@ -349,7 +357,7 @@ fn run(mut synth: Box<dyn Synth>, rx: mpsc::Receiver<Msg>, idle: Arc<AtomicBool>
             if let Msg::Rate(v) = &m {
                 rate = *v;
             }
-            handle(m, &mut synth, &mut queue, &mut speaking, &mut paused, &mut pit);
+            handle(m, &mut synth, &mut queue, &mut speaking, &mut paused, &mut pit, &pending);
         }
         if paused {
             // Paused time does not count against the utterance.
@@ -394,24 +402,32 @@ fn run(mut synth: Box<dyn Synth>, rx: mpsc::Receiver<Msg>, idle: Arc<AtomicBool>
     }
 }
 
-fn handle(msg: Msg, synth: &mut Box<dyn Synth>, queue: &mut VecDeque<Utt>, speaking: &mut bool, paused: &mut bool, pit: &mut PitchState) {
+fn handle(msg: Msg, synth: &mut Box<dyn Synth>, queue: &mut VecDeque<Utt>, speaking: &mut bool, paused: &mut bool, pit: &mut PitchState, pending: &AtomicUsize) {
     match msg {
-        Msg::Speak { text, prio, tag, lang, pitch } if *paused => {
+        Msg::Speak { runs, prio, tag, pitch } if *paused => {
             // New speech resumes a paused voice (NVDA): otherwise everything
             // said after an accidental Shift tap would wait in silence.
             *paused = false;
             synth.pause(false);
-            handle(Msg::Speak { text, prio, tag, lang, pitch }, synth, queue, speaking, paused, pit);
+            handle(Msg::Speak { runs, prio, tag, pitch }, synth, queue, speaking, paused, pit, pending);
         }
-        Msg::Speak { text, prio, tag, lang, pitch } => match prio {
-            Priority::Now => {
-                synth.cancel();
-                *speaking = false;
-                queue.push_front((text, tag, lang, pitch));
+        Msg::Speak { runs, prio, tag, pitch } => {
+            pending.fetch_sub(1, Ordering::SeqCst);
+            let mut utts = runs.into_iter().map(|(text, lang)| (text, tag, lang, pitch));
+            match prio {
+                Priority::Now | Priority::Next => {
+                    if prio == Priority::Now {
+                        synth.cancel();
+                        *speaking = false;
+                    }
+                    // Front-pushes: last run first keeps the spoken order.
+                    for u in utts.rev() {
+                        queue.push_front(u);
+                    }
+                }
+                Priority::Normal => queue.extend(utts.by_ref()),
             }
-            Priority::Next => queue.push_front((text, tag, lang, pitch)),
-            Priority::Normal => queue.push_back((text, tag, lang, pitch)),
-        },
+        }
         Msg::Cancel => {
             queue.clear();
             synth.cancel();
@@ -634,6 +650,32 @@ mod tests {
         assert!(m.wait_idle(Duration::from_secs(2)));
         thread::sleep(Duration::from_millis(30));
         assert_eq!(*log.lock_ok(), vec!["own:Hello", "ur:میں ٹھیک ہوں"]);
+    }
+
+    #[test]
+    fn now_utterance_with_two_runs_speaks_both_in_order() {
+        let synth = CaptureSynth::default();
+        let log = synth.log.clone();
+        let m = SpeechManager::new(Box::new(synth));
+        m.set_auto_language(Some("en".into()));
+        for _ in 0..20 {
+            log.lock_ok().clear();
+            m.speak("Hello میں ٹھیک ہوں", Priority::Now);
+            assert!(m.wait_idle(Duration::from_secs(2)));
+            thread::sleep(Duration::from_millis(20));
+            let l: Vec<String> = log.lock_ok().iter().map(|t| t.trim().to_string()).collect();
+            assert_eq!(l, vec!["Hello", "میں ٹھیک ہوں"]);
+        }
+    }
+
+    #[test]
+    fn idle_is_false_while_a_message_is_pending() {
+        let m = SpeechManager::new(Box::new(CaptureSynth::default()));
+        for _ in 0..50 {
+            m.speak("x", Priority::Normal);
+            assert!(!m.is_idle() || m.pending.load(Ordering::SeqCst) == 0);
+            assert!(m.wait_idle(Duration::from_secs(1)));
+        }
     }
 
     #[test]
