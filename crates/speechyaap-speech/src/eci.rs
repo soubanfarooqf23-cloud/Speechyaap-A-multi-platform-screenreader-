@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Eloquence's eight classic presets, in ECI order.
 pub const ECI_VOICES: [&str; 8] = ["Reed", "Shelley", "Sandy", "Rocko", "Glen", "Grandma", "Grandpa", "Flo"];
@@ -27,6 +27,19 @@ pub struct EciSynth {
     /// Rate, pitch and volume as last set: a voice preset resets them in the
     /// engine, so they are sent again after it.
     rpv: [u8; 3],
+    /// Voice parameters (`I`/`H`/`U`/`A`) as last set, re-sent after a respawn.
+    extra: std::collections::BTreeMap<char, u8>,
+    /// Cleared when the host's pipe closes (it died) or a write fails.
+    alive: Arc<AtomicBool>,
+    exe: PathBuf,
+    library: String,
+    /// When a respawn was last tried; at most one every 5 s.
+    last_respawn: Option<Instant>,
+}
+
+fn reap(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 pub fn escape(text: &str) -> String {
@@ -135,12 +148,16 @@ impl EciSynth {
             .stderr(Stdio::inherit())
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
-        let stdin = child.stdin.take().ok_or("no stdin")?;
-        let stdout = child.stdout.take().ok_or("no stdout")?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            reap(&mut child);
+            return Err("no stdio".into());
+        };
         let speaking = Arc::new(AtomicBool::new(false));
+        let alive = Arc::new(AtomicBool::new(true));
+        let al = alive.clone();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let sp = speaking.clone();
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("eci-reader".into())
             .spawn(move || {
                 let mut ready = Some(ready_tx);
@@ -164,18 +181,64 @@ impl EciSynth {
                     }
                 }
                 sp.store(false, Ordering::SeqCst);
-            })
-            .map_err(|e| e.to_string())?;
-        match ready_rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(())) => Ok(EciSynth { child, stdin, speaking, voice: 0, rpv: [50, 50, 100] }),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err("Eloquence host did not start".into()),
+                al.store(false, Ordering::SeqCst);
+            });
+        if let Err(e) = spawned {
+            reap(&mut child);
+            return Err(e.to_string());
         }
+        let err = match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => {
+                return Ok(EciSynth {
+                    child,
+                    stdin,
+                    speaking,
+                    voice: 0,
+                    rpv: [50, 50, 100],
+                    extra: Default::default(),
+                    alive,
+                    exe: exe.to_path_buf(),
+                    library: library.to_string(),
+                    last_respawn: None,
+                })
+            }
+            Ok(Err(e)) => e,
+            Err(_) => "Eloquence host did not start".into(),
+        };
+        reap(&mut child);
+        Err(err)
     }
 
     fn send(&mut self, line: &str) {
-        if writeln!(self.stdin, "{line}").and_then(|_| self.stdin.flush()).is_err() {
+        if writeln!(self.stdin, "{line}").and_then(|_| self.stdin.flush()).is_err() && self.alive.swap(false, Ordering::SeqCst) {
             log::warn!("eci host pipe closed");
+        }
+    }
+
+    /// Restart a dead host (at most every 5 s) and restore voice and parameters.
+    fn ensure_alive(&mut self) {
+        if self.alive.load(Ordering::SeqCst) || self.last_respawn.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+            return;
+        }
+        self.last_respawn = Some(Instant::now());
+        log::warn!("eci host died; restarting it");
+        match Self::spawn_with(&self.exe, &self.library) {
+            Ok(mut new) => {
+                std::mem::swap(&mut self.child, &mut new.child);
+                std::mem::swap(&mut self.stdin, &mut new.stdin);
+                std::mem::swap(&mut self.speaking, &mut new.speaking);
+                std::mem::swap(&mut self.alive, &mut new.alive);
+                drop(new); // the dead one
+                self.send(&format!("O {}", self.voice + 1));
+                let [r, p, v] = self.rpv;
+                self.send(&format!("R {r}"));
+                self.send(&format!("P {p}"));
+                self.send(&format!("V {v}"));
+                for (c, v) in self.extra.clone() {
+                    self.send(&format!("{c} {v}"));
+                }
+            }
+            Err(e) => log::warn!("eci host restart failed: {e}"),
         }
     }
 }
@@ -183,7 +246,15 @@ impl EciSynth {
 impl Drop for EciSynth {
     fn drop(&mut self) {
         self.send("Q");
-        let _ = self.child.wait();
+        // Runs on the speech thread: never wait on a host that ignores `Q`.
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(500) {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        reap(&mut self.child);
     }
 }
 
@@ -192,6 +263,7 @@ impl Synth for EciSynth {
         "eloquence"
     }
     fn speak(&mut self, text: &str) {
+        self.ensure_alive();
         self.speaking.store(true, Ordering::SeqCst);
         let line = format!("S {}", escape(text));
         self.send(&line);
@@ -245,7 +317,9 @@ impl Synth for EciSynth {
     }
     fn set_param(&mut self, name: &str, v: u8) {
         if let Some(c) = param_code(name) {
-            self.send(&format!("{c} {}", v.min(100)));
+            let v = v.min(100);
+            self.extra.insert(c, v);
+            self.send(&format!("{c} {v}"));
         }
     }
     fn has_param(&self, name: &str) -> bool {
@@ -267,6 +341,46 @@ fn param_code(name: &str) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn script(name: &str, body: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("speechyaap-eci-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = dir.join("host.sh");
+        std::fs::write(&sh, body).unwrap();
+        (dir, sh)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dead_host_is_detected_and_respawned() {
+        let (dir, sh) = script("dead", "echo x >> count\necho READY\nsleep 0.2\n");
+        let mut s = EciSynth::spawn_with(Path::new("/bin/sh"), sh.to_str().unwrap()).unwrap();
+        let t0 = Instant::now();
+        while s.alive.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!s.alive.load(Ordering::SeqCst), "death detected");
+        s.speak("hello");
+        assert_eq!(std::fs::read_to_string(dir.join("count")).unwrap().lines().count(), 2, "respawned once");
+        s.last_respawn = Some(Instant::now());
+        s.alive.store(false, Ordering::SeqCst);
+        s.speak("again");
+        assert_eq!(std::fs::read_to_string(dir.join("count")).unwrap().lines().count(), 2, "rate-limited");
+        drop(s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drop_does_not_hang_on_unresponsive_host() {
+        let (dir, sh) = script("hang", "echo READY\nexec sleep 30\n");
+        let s = EciSynth::spawn_with(Path::new("/bin/sh"), sh.to_str().unwrap()).unwrap();
+        let t0 = Instant::now();
+        drop(s);
+        assert!(t0.elapsed() < Duration::from_millis(1500), "{:?}", t0.elapsed());
+        let _ = std::fs::remove_dir_all(dir);
+    }
     #[test]
     fn finds_engine_in_nested_addon_folder() {
         let root = std::env::temp_dir().join(format!("speechyaap-eci-find-{}", std::process::id()));

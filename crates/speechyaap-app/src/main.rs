@@ -265,16 +265,28 @@ fn supervise(args: &[String]) {
     let passthrough: Vec<String> = args.iter().skip(1).cloned().collect();
     let mut crashes: Vec<Instant> = vec![];
     let mut restarted = false;
+    let mut over_budget = 0u32;
     loop {
         let mut cmd = std::process::Command::new(&exe);
         cmd.arg("--worker").args(&passthrough);
         if restarted {
             cmd.arg("--recovered");
         }
-        let status = match cmd.status() {
-            Ok(s) => s,
+        let started = Instant::now();
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
             Err(e) => {
                 eprintln!("cannot start worker: {e}");
+                os_speak("Speechyaap could not start.");
+                return;
+            }
+        };
+        let child_pid = child.id();
+        let status = match child.wait() {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("cannot wait for worker: {e}");
+                os_speak("Speechyaap could not start.");
                 return;
             }
         };
@@ -285,19 +297,56 @@ fn supervise(args: &[String]) {
                 restarted = false;
                 continue;
             }
-            _ if replaced_by_another() => {
+            _ if replaced_by_another(child_pid) => {
                 log::warn!("worker was replaced by a newer Speechyaap; not restarting");
                 return;
             }
             _ => {
                 log::error!("worker exited abnormally ({status}); restarting");
+                if started.elapsed() >= Duration::from_secs(60) {
+                    crashes.clear();
+                    over_budget = 0;
+                }
                 crashes.retain(|t| t.elapsed() < Duration::from_secs(60));
                 crashes.push(Instant::now());
                 if crashes.len() > 5 {
-                    log::error!("too many crashes in a minute; giving up");
-                    return;
+                    let secs = backoff_secs(over_budget);
+                    over_budget += 1;
+                    log::error!("too many crashes in a minute; restarting in {secs} s");
+                    os_speak(&format!("Speechyaap stopped unexpectedly. Restarting in {secs} seconds."));
+                    std::thread::sleep(Duration::from_secs(secs));
                 }
                 restarted = true;
+            }
+        }
+    }
+}
+
+/// Seconds to wait before the n-th (0-based) restart past the crash budget:
+/// 2, 4, 8 ... capped at 60.
+fn backoff_secs(n: u32) -> u64 {
+    (2u64 << n.min(5)).min(60)
+}
+
+/// Say `text` with the OS's own speech, independent of our synth.
+/// Fire and forget: never blocks, errors ignored.
+fn os_speak(text: &str) {
+    use std::process::{Command, Stdio};
+    #[cfg(any(target_os = "macos", windows))]
+    let quiet = |c: &mut Command| { let _ = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn(); };
+    #[cfg(target_os = "macos")]
+    quiet(Command::new("say").arg(text));
+    #[cfg(windows)]
+    quiet(Command::new("powershell").args(["-NoProfile", "-Command", &format!(
+        "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('{}')", text.replace('\'', "''"))]));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let spd = Command::new("spd-say").arg(text).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        if spd.is_err() {
+            for e in ["espeak-ng", "espeak"] {
+                if Command::new(e).arg(text).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok() {
+                    break;
+                }
             }
         }
     }
@@ -642,15 +691,25 @@ extern "C" {
 }
 
 /// Another live Speechyaap worker has registered itself (it replaced ours).
-fn replaced_by_another() -> bool {
+/// `exited` is the pid of the child that just exited (a reused pid may match).
+fn replaced_by_another(exited: u32) -> bool {
+    #[cfg(not(unix))]
+    let _ = exited;
     #[cfg(unix)]
     {
         let pid_file = speechyaap_core::config::Config::default_path().parent().map(|d| d.join("speechyaap.pid"));
         let other = pid_file.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| s.trim().parse::<i32>().ok());
-        return other.is_some_and(|p| p > 1 && unsafe { kill(p, 0) } == 0);
+        return other.is_some_and(|p| p > 1 && p as u32 != exited && unsafe { kill(p, 0) } == 0 && is_worker_process(p));
     }
     #[allow(unreachable_code)]
     false
+}
+
+/// The process is really a Speechyaap `--worker` (guards against pid reuse).
+#[cfg(unix)]
+fn is_worker_process(pid: i32) -> bool {
+    std::process::Command::new("ps").args(["-o", "command=", "-p", &pid.to_string()]).output()
+        .is_ok_and(|o| { let c = String::from_utf8_lossy(&o.stdout); c.contains("speechyaap") && c.contains("--worker") })
 }
 
 /// Ask a worker that is still running (an earlier start, or one whose
@@ -662,9 +721,7 @@ fn take_over_running_worker(cfg_path: &std::path::Path) {
     let me = unsafe { getpid() };
     if let Some(old) = std::fs::read_to_string(&pid_file).ok().and_then(|s| s.trim().parse::<i32>().ok()).filter(|&p| p > 1 && p != me) {
         // Only a process that is really a Speechyaap worker.
-        let is_worker = std::process::Command::new("ps").args(["-o", "command=", "-p", &old.to_string()]).output()
-            .is_ok_and(|o| { let c = String::from_utf8_lossy(&o.stdout); c.contains("speechyaap") && c.contains("--worker") });
-        if is_worker {
+        if is_worker_process(old) {
             log::warn!("another Speechyaap worker ({old}) is running; asking it to quit");
             unsafe { kill(old, 15) };
             let t0 = Instant::now();
@@ -824,4 +881,16 @@ fn bench(cfg: &Config) {
     }
 
     println!("resident memory: start {} KB, after benchmarks {} KB", rss0.unwrap_or(0), rss_kb().unwrap_or(0));
+}
+
+#[cfg(test)]
+mod supervise_tests {
+    use super::backoff_secs;
+
+    #[test]
+    fn backoff_doubles_and_caps_at_a_minute() {
+        let v: Vec<u64> = (0..8).map(backoff_secs).collect();
+        assert_eq!(v, [2, 4, 8, 16, 32, 60, 60, 60]);
+        assert_eq!(backoff_secs(u32::MAX), 60);
+    }
 }
