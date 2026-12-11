@@ -9,7 +9,7 @@ use speechyaap_core::LockExt;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -41,7 +41,49 @@ fn write_frame<T: Copy>(frame: &mut [T], v: f32, conv: impl Fn(f32) -> T) {
     }
 }
 
+/// Idle time with nothing queued before the device stream is paused.
+const IDLE_PAUSE: Duration = Duration::from_secs(3);
+
+/// Wakes the audio-out thread early when samples arrive.
+#[derive(Default)]
+struct Wake {
+    flag: Mutex<bool>,
+    cv: Condvar,
+    /// Milliseconds since `epoch` of the last push onto an empty queue.
+    push_ms: AtomicU64,
+}
+
+impl Wake {
+    fn notify(&self) {
+        *self.flag.lock_ok() = true;
+        self.cv.notify_one();
+    }
+
+    fn wait(&self, d: Duration) {
+        let g = self.flag.lock_ok();
+        let (mut g, _) = self.cv.wait_timeout_while(g, d, |f| !*f).unwrap_or_else(|e| e.into_inner());
+        *g = false;
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Idle {
+    Keep,
+    Pause,
+    Resume,
+}
+
+/// What to do with the device stream given the queue state.
+fn idle_action(playing: bool, idle_for: Duration, stream_paused: bool, can_pause: bool) -> Idle {
+    match (playing, stream_paused) {
+        (true, true) => Idle::Resume,
+        (false, false) if can_pause && idle_for >= IDLE_PAUSE => Idle::Pause,
+        _ => Idle::Keep,
+    }
+}
+
 pub struct Player {
+    wake: Arc<Wake>,
     q: Arc<Mutex<Queue>>,
     source_rate: Arc<AtomicU32>,
     paused: Arc<AtomicBool>,
@@ -84,10 +126,12 @@ impl Player {
             epoch,
         };
         let stop = Arc::new(AtomicBool::new(false));
+        let wake = Arc::new(Wake::default());
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         {
             let sh = sh.clone();
             let stop = stop.clone();
+            let wake = wake.clone();
             // cpal streams are not Send on every platform; own it on a thread.
             // The thread is also the watchdog: a stream whose device went away
             // (headphones unplugged, Bluetooth dropped, sleep, default device
@@ -108,10 +152,57 @@ impl Player {
                     };
                     let mut device = default_device_name();
                     let mut last_check = Instant::now();
+                    // Idle: the device stream is paused so the OS stops rendering silence.
+                    let mut idle_since = Instant::now();
+                    let mut stream_paused = false;
+                    let mut can_pause = true;
+                    // (push_ms, resume_ms) awaiting the first callback, for the log.
+                    let mut resuming: Option<(u64, u64)> = None;
                     while !stop.load(Ordering::SeqCst) {
-                        std::thread::sleep(Duration::from_millis(100));
+                        wake.wait(Duration::from_millis(100));
+                        if stop.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let playing = sh.playing.load(Ordering::SeqCst);
+                        if playing {
+                            idle_since = Instant::now();
+                        }
+                        match idle_action(playing, idle_since.elapsed(), stream_paused, can_pause) {
+                            Idle::Resume => {
+                                let ms = sh.epoch.elapsed().as_millis() as u64;
+                                if let Some(s) = &stream {
+                                    if let Err(e) = s.play() {
+                                        log::warn!("audio: resume failed: {e}");
+                                        sh.failed.store(true, Ordering::SeqCst);
+                                    }
+                                }
+                                stream_paused = false;
+                                sh.last_cb.store(ms, Ordering::Relaxed);
+                                resuming = Some((wake.push_ms.load(Ordering::Relaxed), ms));
+                            }
+                            Idle::Pause => {
+                                if let Some(s) = &stream {
+                                    match s.pause() {
+                                        Ok(()) => stream_paused = true,
+                                        Err(e) => {
+                                            log::debug!("audio: idle pause unsupported: {e}");
+                                            can_pause = false;
+                                        }
+                                    }
+                                }
+                            }
+                            Idle::Keep => {}
+                        }
                         let now_ms = sh.epoch.elapsed().as_millis() as u64;
-                        let stalled = sh.playing.load(Ordering::SeqCst)
+                        if let Some((push_ms, resume_ms)) = resuming {
+                            let cb = sh.last_cb.load(Ordering::Relaxed);
+                            if cb > resume_ms {
+                                log::debug!("audio: resume latency {} ms (push to first callback)", cb.saturating_sub(push_ms));
+                                resuming = None;
+                            }
+                        }
+                        let stalled = !stream_paused
+                            && sh.playing.load(Ordering::SeqCst)
                             && !sh.paused.load(Ordering::Relaxed)
                             && now_ms.saturating_sub(sh.last_cb.load(Ordering::Relaxed)) > 400;
                         let mut changed = false;
@@ -137,18 +228,21 @@ impl Player {
                                 }
                             }
                             sh.last_cb.store(sh.epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
+                            stream_paused = false;
+                            idle_since = Instant::now();
                         }
                     }
                 })
                 .map_err(|e| e.to_string())?;
         }
         ready_rx.recv().map_err(|_| "audio thread died".to_string())??;
-        Ok(Player { q: sh.q, source_rate: sh.source_rate, paused: sh.paused, playing: sh.playing, last_cb: sh.last_cb, epoch, stop })
+        Ok(Player { wake, q: sh.q, source_rate: sh.source_rate, paused: sh.paused, playing: sh.playing, last_cb: sh.last_cb, epoch, stop })
     }
 
     /// A player with no device: samples just accumulate (rendering to file).
     pub fn detached() -> Player {
         Player {
+            wake: Default::default(),
             q: Default::default(),
             source_rate: Arc::new(AtomicU32::new(22050)),
             paused: Default::default(),
@@ -174,10 +268,15 @@ impl Player {
         if !self.playing.load(Ordering::SeqCst) {
             // Start the stall clock from the first sample, not the last
             // callback of a previous utterance.
-            self.last_cb.store(self.epoch.elapsed().as_millis() as u64, Ordering::Relaxed);
+            let ms = self.epoch.elapsed().as_millis() as u64;
+            self.last_cb.store(ms, Ordering::Relaxed);
+            self.wake.push_ms.store(ms, Ordering::Relaxed);
         }
         q.samples.extend(s.iter().map(|x| (x * volume).clamp(-1.0, 1.0)));
         self.playing.store(true, Ordering::SeqCst);
+        drop(q);
+        // Resume a paused stream now rather than at the next 100 ms tick.
+        self.wake.notify();
     }
 
     pub fn clear(&self) {
@@ -281,6 +380,27 @@ fn open_stream(sh: Shared) -> Result<cpal::Stream, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_decisions() {
+        let long = IDLE_PAUSE;
+        let short = Duration::from_millis(500);
+        assert_eq!(idle_action(false, short, false, true), Idle::Keep);
+        assert_eq!(idle_action(false, long, false, true), Idle::Pause);
+        assert_eq!(idle_action(false, long, false, false), Idle::Keep);
+        assert_eq!(idle_action(true, long, false, true), Idle::Keep);
+        assert_eq!(idle_action(true, short, true, true), Idle::Resume);
+        assert_eq!(idle_action(false, long, true, true), Idle::Keep);
+    }
+
+    #[test]
+    fn wake_returns_early() {
+        let w = Wake::default();
+        w.notify();
+        let t = Instant::now();
+        w.wait(Duration::from_secs(5));
+        assert!(t.elapsed() < Duration::from_secs(1));
+    }
 
     #[test]
     fn drop_signals_audio_thread_to_stop() {

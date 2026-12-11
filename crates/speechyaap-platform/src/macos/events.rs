@@ -154,6 +154,25 @@ fn banner_text(window: &Node) -> String {
     out.join(", ")
 }
 
+/// Cheap fingerprint of Notification Center's windows and their direct
+/// children (element hashes + counts), so the text walk only runs on change.
+fn banner_signature(wins: &[Node]) -> Vec<u64> {
+    let mut sig = Vec::new();
+    for w in wins {
+        let kids = w.children();
+        sig.push(w.key());
+        sig.push(kids.len() as u64);
+        sig.extend(kids.iter().map(|k| k.key()));
+    }
+    sig
+}
+
+/// Walk the banner text when the signature changed, or as a safety net when
+/// the last walk is old (text can change inside an unchanged element tree).
+fn banner_walk_due(last: Option<&[u64]>, now: &[u64], since_walk: Duration) -> bool {
+    last != Some(now) || since_walk >= Duration::from_secs(10)
+}
+
 struct Observed {
     _observer: CF,
     rl: CFRunLoopRef,
@@ -281,8 +300,11 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
         let mut notify_checked = Instant::now() - Duration::from_secs(60);
         let mut banner_poll = Instant::now();
         let mut banners_seen: Option<Vec<String>> = None;
+        let mut banner_sig: Option<Vec<u64>> = None;
+        let mut banner_walked = Instant::now();
         let mut current_pid: Option<i32> = None;
         let mut last_focus = None;
+        let mut last_owner: Option<i32> = None;
         let mut last_focus_check = Instant::now();
         let mut last_mouse: Option<(i64, i64)> = None;
         let mut last_mouse_key = 0u64;
@@ -293,6 +315,8 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
                 current_pid = pid;
                 ACTIVE_PID.with(|active| active.set(pid));
                 last_focus = None;
+                last_owner = None;
+                GUEST_PID.with(|g| g.set(None));
                 if let Some(pid) = pid {
                     ensure_observed(&mut observed, &mut tries, pid);
                     let app = application(pid);
@@ -328,6 +352,10 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
                     // Banners appear inside Notification Center's lasting
                     // window: read the text that is new since the last look.
                     let wins: Vec<Node> = application(pid).get("AXWindows").map(|v| v.array().into_iter().filter(|c| c.is_element()).map(MacNode::node).collect()).unwrap_or_default();
+                    let sig = banner_signature(&wins);
+                    if banner_walk_due(banner_sig.as_deref(), &sig, banner_walked.elapsed()) {
+                    banner_walked = Instant::now();
+                    banner_sig = Some(sig);
                     let now: Vec<String> = wins.iter().map(banner_text).filter(|t| !t.is_empty()).collect();
                     if let Some(before) = &banners_seen {
                         for t in now.iter().filter(|t| !before.contains(t)) {
@@ -335,6 +363,7 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
                         }
                     }
                     banners_seen = Some(now);
+                    }
                 }
             }
             unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 0) };
@@ -353,15 +382,18 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
                     ensure_observed(&mut observed, &mut tries, pid);
                 }
                 if let Some(f) = focus {
-                    let owner = f.pid();
-                    GUEST_PID.with(|g| g.set((Some(owner) != current_pid).then_some(owner)));
-                    if Some(owner) != current_pid && owner > 0 {
-                        ensure_observed(&mut observed, &mut tries, owner);
-                    }
+                    // Same element as last tick: nothing new to learn (no pid IPC).
                     let key = speechyaap_core::model::Accessible::key(&f);
                     if last_focus != Some(key) {
+                        let owner = f.pid();
+                        GUEST_PID.with(|g| g.set((Some(owner) != current_pid).then_some(owner)));
+                        last_owner = Some(owner);
                         last_focus = Some(key);
                         let _ = sink.send(AppEvent::Focus(Arc::new(f)));
+                    }
+                    // Retry observing a guest process whose first attempt failed.
+                    if let Some(owner) = last_owner.filter(|o| Some(*o) != current_pid && *o > 0) {
+                        ensure_observed(&mut observed, &mut tries, owner);
                     }
                 } else {
                     last_focus = None;
@@ -419,5 +451,20 @@ pub fn element_at(x: f64, y: f64) -> Option<MacNode> {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod banner_tests {
+    use super::*;
+
+    #[test]
+    fn walk_due_on_change_or_age() {
+        let s = [1u64, 2, 3];
+        let fresh = Duration::from_secs(1);
+        assert!(banner_walk_due(None, &s, fresh));
+        assert!(!banner_walk_due(Some(&s), &s, fresh));
+        assert!(banner_walk_due(Some(&[1, 2]), &s, fresh));
+        assert!(banner_walk_due(Some(&s), &s, Duration::from_secs(10)));
     }
 }
