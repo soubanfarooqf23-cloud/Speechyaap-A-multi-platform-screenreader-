@@ -202,6 +202,8 @@ mod tests {
         assert_eq!(speak_object(&e, Reason::Focus, &o()), "Email, edit, required, you at example.com");
         let p = NodeInfo::new(Role::PasswordEdit, "Password").with_value("hunter2");
         assert_eq!(speak_object(&p, Reason::Focus, &o()), "Password, protected edit, 7 characters hidden");
+        let masked = NodeInfo::new(Role::PasswordEdit, "Password").with_value(crate::model::mask_secret("hunter2"));
+        assert_eq!(speak_object(&masked, Reason::Focus, &o()), "Password, protected edit, 7 characters hidden");
     }
 
     #[test]

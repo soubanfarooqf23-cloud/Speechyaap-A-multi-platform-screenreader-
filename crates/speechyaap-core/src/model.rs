@@ -345,6 +345,11 @@ impl NodeInfo {
 
 /// A developer identifier made speakable: "playPauseButton" → "play pause",
 /// "search_field" → "search". Generated ids ("_NS:42", hex) give "".
+/// One bullet per char: hides a secret but keeps its length ("N characters hidden").
+pub fn mask_secret(s: &str) -> String {
+    s.chars().map(|_| '\u{2022}').collect()
+}
+
 pub fn humanize_identifier(id: &str) -> String {
     let id = id.rsplit(['.', '/']).next().unwrap_or(id);
     if id.is_empty() || id.starts_with('_') || id.chars().filter(|c| c.is_ascii_digit()).count() * 3 > id.len() {
@@ -559,6 +564,12 @@ impl Accessible for StaticNode {
 #[cfg(test)]
 mod humanize_tests {
     use super::humanize_identifier as h;
+    #[test]
+    fn mask_secret_keeps_length_hides_content() {
+        assert_eq!(super::mask_secret("hunter2"), "\u{2022}".repeat(7));
+        assert_eq!(super::mask_secret("p\u{e4}ss"), "\u{2022}".repeat(4));
+        assert_eq!(super::mask_secret(""), "");
+    }
     #[test]
     fn identifiers_become_words() {
         assert_eq!(h("playPauseButton"), "play pause");

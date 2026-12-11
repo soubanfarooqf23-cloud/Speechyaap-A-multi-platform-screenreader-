@@ -464,7 +464,8 @@ impl Accessible for MacNode {
             info.placeholder = s(I_PLACEHOLDER);
         }
         if role == Role::PasswordEdit {
-            info.value = v[I_VALUE].as_ref().map(|c| c.to_text()).unwrap_or_default();
+            // Never hand out the plaintext; the length is all speech needs.
+            info.value = speechyaap_core::model::mask_secret(&v[I_VALUE].as_ref().map(|c| c.to_text()).unwrap_or_default());
             info.states.insert(States::PROTECTED);
         }
 
@@ -571,6 +572,7 @@ impl Accessible for MacNode {
     fn text(&self) -> Option<TextSnapshot> {
         let v = self.get("AXValue")?;
         let text = v.as_string()?;
+        let secret = self.role_str() == "AXTextField" && self.get_string("AXSubrole") == "AXSecureTextField";
         let sel = self.get("AXSelectedTextRange").and_then(|r| r.range());
         let (a, b) = match sel {
             Some(r) => {
@@ -580,6 +582,8 @@ impl Accessible for MacNode {
             }
             None => (0, 0),
         };
+        // Offsets were computed on the real text; masking preserves char count.
+        let text = if secret { speechyaap_core::model::mask_secret(&text) } else { text };
         Some(TextSnapshot { text, caret: b, selection: (a, b) })
     }
 
