@@ -11,7 +11,7 @@ use crate::events::{AppEvent, EventSink};
 use crate::keymap::{is_bare_modifier_gesture, KeyMap};
 use crate::keys::{Gesture, Key, KeyEvent, Mods};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -93,6 +93,13 @@ pub struct InputRouter {
     /// Add-on gestures → add-on command index.
     pub addon_keys: Mutex<std::collections::HashMap<Gesture, usize>>,
     pub sink: Mutex<EventSink>,
+    /// Milliseconds since `epoch` when the main loop began its current unit of
+    /// work (+1 so 0 means idle). A stuck loop fails the keyboard open.
+    pub busy_since: AtomicU64,
+    epoch: Instant,
+    /// The event receiver is gone: nobody will act on commands.
+    sink_dead: AtomicBool,
+    stall_logged: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -118,6 +125,10 @@ impl InputRouter {
             nav_pending: AtomicBool::new(false),
             addon_keys: Mutex::new(Default::default()),
             sink: Mutex::new(sink),
+            busy_since: AtomicU64::new(0),
+            epoch: Instant::now(),
+            sink_dead: AtomicBool::new(false),
+            stall_logged: AtomicBool::new(false),
             state: Mutex::new(State {
                 speechyaap_keys_down: Vec::new(),
                 speechyaap_used: false,
@@ -172,10 +183,58 @@ impl InputRouter {
     }
 
     fn send(&self, ev: AppEvent) {
-        let _ = self.sink.lock_ok().send(ev);
+        if self.sink.lock_ok().send(ev).is_err() {
+            self.sink_dead.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The main loop is starting a unit of work.
+    pub fn begin_busy(&self) {
+        self.busy_since.store(self.epoch.elapsed().as_millis() as u64 + 1, Ordering::Relaxed);
+    }
+
+    pub fn end_busy(&self) {
+        self.busy_since.store(0, Ordering::Relaxed);
+    }
+
+    /// The main loop has been busy longer than `limit`, or is gone.
+    pub fn stalled(&self, limit: Duration) -> bool {
+        self.sink_dead.load(Ordering::Relaxed) || self.busy_longer_than(limit)
+    }
+
+    /// Like `stalled`, ignoring a dead receiver (which is normal at shutdown).
+    pub fn busy_longer_than(&self, limit: Duration) -> bool {
+        let since = self.busy_since.load(Ordering::Relaxed);
+        since != 0 && (self.epoch.elapsed().as_millis() as u64).saturating_sub(since - 1) > limit.as_millis() as u64
+    }
+
+    /// Drop held Speechyaap keys the OS reports as released (missed key-up).
+    pub fn reconcile_held(&self, is_down: impl Fn(Key) -> bool) {
+        let mut st = self.state.lock_ok();
+        if st.speechyaap_keys_down.is_empty() && st.swallowed.is_empty() {
+            return;
+        }
+        st.speechyaap_keys_down.retain(|k| is_down(*k));
+        if st.speechyaap_keys_down.is_empty() {
+            st.speechyaap_used = false;
+        }
+        st.swallowed.retain(|k, _| is_down(*k));
+    }
+
+    pub fn has_held_keys(&self) -> bool {
+        let st = self.state.lock_ok();
+        !st.speechyaap_keys_down.is_empty() || !st.swallowed.is_empty()
     }
 
     pub fn handle(&self, ev: KeyEvent) -> Decision {
+        if self.stalled(Duration::from_secs(3)) {
+            if !self.stall_logged.swap(true, Ordering::Relaxed) {
+                log::warn!("main loop stalled; passing all keys through");
+            }
+            self.reset_held_keys();
+            return Decision::Pass;
+        }
+        self.stall_logged.store(false, Ordering::Relaxed);
         let mut st = self.state.lock_ok();
         let is_speechyaap_key = self.config.speechyaap_keys.contains(&ev.key);
 
@@ -594,5 +653,52 @@ mod tests {
         let (r, _rx) = router();
         r.handle(ke(Key::CapsLock, true, Mods::NONE));
         assert_eq!(r.handle(ke(Key::Char('z'), true, Mods::NONE)), Decision::Swallow);
+    }
+
+    #[test]
+    fn stalled_router_passes_everything() {
+        let (mut r, _rx) = router();
+        r.handle(ke(Key::CapsLock, true, Mods::NONE));
+        r.epoch = Instant::now() - Duration::from_secs(10);
+        r.busy_since.store(1, Ordering::Relaxed);
+        assert!(r.stalled(Duration::from_secs(5)));
+        assert_eq!(r.handle(ke(Key::Char('h'), true, Mods::NONE)), Decision::Pass);
+        assert_eq!(r.handle(ke(Key::CapsLock, true, Mods::NONE)), Decision::Pass);
+        assert!(!r.has_held_keys());
+    }
+
+    #[test]
+    fn begin_end_busy_and_normal_state() {
+        let (r, _rx) = router();
+        assert!(!r.stalled(Duration::ZERO));
+        r.begin_busy();
+        assert!(!r.stalled(Duration::from_secs(3)));
+        assert_ne!(r.handle(ke(Key::CapsLock, true, Mods::NONE)), Decision::Pass);
+        r.end_busy();
+        assert!(!r.stalled(Duration::ZERO));
+    }
+
+    #[test]
+    fn dropped_receiver_fails_open() {
+        let (r, rx) = router();
+        drop(rx);
+        // First chord notices the dead receiver; afterwards keys pass.
+        r.handle(ke(Key::CapsLock, true, Mods::NONE));
+        r.handle(ke(Key::Char('t'), true, Mods::NONE));
+        assert!(r.stalled(Duration::from_secs(3)));
+        assert_eq!(r.handle(ke(Key::Char('t'), true, Mods::NONE)), Decision::Pass);
+        assert_eq!(r.handle(ke(Key::CapsLock, true, Mods::NONE)), Decision::Pass);
+    }
+
+    #[test]
+    fn reconcile_drops_keys_the_os_reports_up() {
+        let (r, _rx) = router();
+        r.handle(ke(Key::CapsLock, true, Mods::NONE));
+        assert!(r.has_held_keys());
+        r.reconcile_held(|_| true);
+        assert!(r.has_held_keys());
+        r.reconcile_held(|_| false);
+        assert!(!r.has_held_keys());
+        assert_eq!(r.handle(ke(Key::Char('h'), true, Mods::NONE)), Decision::Pass);
     }
 }

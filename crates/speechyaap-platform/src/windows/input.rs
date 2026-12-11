@@ -115,17 +115,21 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
     let msg = wparam.0 as u32;
     let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
     let key = map_vk(kb.vkCode, kb.flags.0 & LLKHF_EXTENDED != 0);
-    let repeat = {
-        let mut g = DOWN.lock_ok();
-        let set = g.get_or_insert_with(HashSet::new);
-        if down { !set.insert(kb.vkCode) } else {
-            set.remove(&kb.vkCode);
-            false
-        }
-    };
-    let mods = mods_now();
-    let text = if down { typed_char(kb.vkCode, mods) } else { None };
-    let d = std::panic::catch_unwind(|| router.handle(KeyEvent { key, down, mods, text, repeat })).unwrap_or(Decision::Pass);
+    let vk = kb.vkCode;
+    let d = std::panic::catch_unwind(|| {
+        let repeat = {
+            let mut g = DOWN.lock_ok();
+            let set = g.get_or_insert_with(HashSet::new);
+            if down { !set.insert(vk) } else {
+                set.remove(&vk);
+                false
+            }
+        };
+        let mods = mods_now();
+        let text = if down { typed_char(vk, mods) } else { None };
+        router.handle(KeyEvent { key, down, mods, text, repeat })
+    })
+    .unwrap_or(Decision::Pass);
     match d {
         Decision::Pass => CallNextHookEx(None, code, wparam, lparam),
         Decision::Swallow => LRESULT(1),
