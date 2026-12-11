@@ -469,6 +469,26 @@ impl InputRouter {
     }
 }
 
+/// True when the input desktop is the normal one (`None` = could not be
+/// opened, i.e. a secure desktop such as UAC or the lock screen).
+pub fn desktop_is_default(name: Option<&str>) -> bool {
+    name.is_some_and(|n| n.eq_ignore_ascii_case("Default"))
+}
+
+/// Key releases on the secure desktop never reach the hook, so reset held
+/// keys when the input desktop returns to the default one.
+pub fn should_reset_after_desktop(prev_default: bool, now_default: bool) -> bool {
+    !prev_default && now_default
+}
+
+/// A WH_KEYBOARD_LL hook that Windows silently removed (callback timeout)
+/// stops seeing input while the system last-input time keeps advancing.
+/// Tick arithmetic wraps; a hook tick newer than the input tick is not dead.
+pub fn hook_looks_dead(last_input_tick: u32, last_hook_tick: u32) -> bool {
+    let lag = last_input_tick.wrapping_sub(last_hook_tick);
+    lag > 1000 && lag < u32::MAX / 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -700,5 +720,26 @@ mod tests {
         r.reconcile_held(|_| false);
         assert!(!r.has_held_keys());
         assert_eq!(r.handle(ke(Key::Char('h'), true, Mods::NONE)), Decision::Pass);
+    }
+
+    #[test]
+    fn desktop_reset_decision() {
+        assert!(desktop_is_default(Some("default")));
+        assert!(!desktop_is_default(Some("Winlogon")));
+        assert!(!desktop_is_default(None));
+        assert!(should_reset_after_desktop(false, true));
+        assert!(!should_reset_after_desktop(true, true));
+        assert!(!should_reset_after_desktop(true, false));
+        assert!(!should_reset_after_desktop(false, false));
+    }
+
+    #[test]
+    fn hook_dead_decision_wraps() {
+        assert!(!hook_looks_dead(5000, 5000));
+        assert!(!hook_looks_dead(5900, 5000));
+        assert!(hook_looks_dead(6100, 5000));
+        assert!(!hook_looks_dead(5000, 6000));
+        assert!(hook_looks_dead(500, u32::MAX - 1000));
+        assert!(!hook_looks_dead(u32::MAX - 10, 500));
     }
 }

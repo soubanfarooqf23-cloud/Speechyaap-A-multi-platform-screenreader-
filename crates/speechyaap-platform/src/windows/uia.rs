@@ -80,6 +80,11 @@ pub fn uia() -> Option<&'static Uia> {
         let auto: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
             .or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER))
             .ok()?;
+        // Bound cross-process waits on hung apps; ignore errors (older Windows).
+        if let Ok(a6) = auto.cast::<IUIAutomation6>() {
+            let _ = a6.SetConnectionTimeout(1000);
+            let _ = a6.SetTransactionTimeout(2000);
+        }
         let cache = auto.CreateCacheRequest().ok()?;
         for p in CACHED_PROPS {
             let _ = cache.AddProperty(*p);

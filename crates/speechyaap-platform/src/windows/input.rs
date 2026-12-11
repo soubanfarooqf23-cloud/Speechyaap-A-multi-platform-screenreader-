@@ -4,7 +4,9 @@ use speechyaap_core::LockExt;
 use speechyaap_core::keys::{Key, KeyEvent, Mods};
 use speechyaap_core::router::{Decision, InputRouter};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -13,6 +15,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub(super) const INJECT_MAGIC: usize = 0x4C554D45;
 
 static ROUTER: OnceLock<Arc<InputRouter>> = OnceLock::new();
+/// Tick of the last hook callback; used to detect a hook Windows removed.
+static LAST_HOOK_TICK: AtomicU32 = AtomicU32::new(0);
 static DOWN: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
 
 pub fn map_vk(vk: u32, extended: bool) -> Key {
@@ -102,6 +106,7 @@ fn typed_char(vk: u32, mods: Mods) -> Option<char> {
 }
 
 unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    LAST_HOOK_TICK.store(GetTickCount(), Ordering::Relaxed);
     if code < 0 {
         return CallNextHookEx(None, code, wparam, lparam);
     }
@@ -152,6 +157,13 @@ pub fn toggle_caps_lock() {
     }
 }
 
+/// Reset the router's held-key state (e.g. after the secure desktop).
+pub fn reset_held_keys() {
+    if let Some(r) = ROUTER.get() {
+        r.reset_held_keys();
+    }
+}
+
 pub fn spawn(router: Arc<InputRouter>) -> Result<(), String> {
     let _ = ROUTER.set(router);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -159,17 +171,37 @@ pub fn spawn(router: Arc<InputRouter>) -> Result<(), String> {
         .name("kbd-hook".into())
         .spawn(move || unsafe {
             let hmod = GetModuleHandleW(None).ok().map(|m| m.into());
-            match SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), hmod, 0) {
-                Ok(_) => {
+            let mut hhook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), hmod, 0) {
+                Ok(h) => {
+                    LAST_HOOK_TICK.store(GetTickCount(), Ordering::Relaxed);
                     let _ = tx.send(Ok(()));
+                    h
                 }
                 Err(e) => {
                     let _ = tx.send(Err(e.to_string()));
                     return;
                 }
-            }
+            };
+            // Wake every 5 s to notice a hook Windows removed after a timeout.
+            SetTimer(None, 0, 5000, None);
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                if msg.message == WM_TIMER {
+                    let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+                    if GetLastInputInfo(&mut li).as_bool()
+                        && speechyaap_core::router::hook_looks_dead(li.dwTime, LAST_HOOK_TICK.load(Ordering::Relaxed))
+                    {
+                        // Mouse input also advances last-input time, so this
+                        // can be a harmless reinstall.
+                        log::warn!("keyboard hook silent while input continues; reinstalling");
+                        let _ = UnhookWindowsHookEx(hhook);
+                        if let Ok(h) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), hmod, 0) {
+                            hhook = h;
+                        }
+                        LAST_HOOK_TICK.store(GetTickCount(), Ordering::Relaxed);
+                    }
+                    continue;
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
