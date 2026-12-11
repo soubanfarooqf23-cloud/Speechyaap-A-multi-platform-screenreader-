@@ -49,6 +49,14 @@ pub struct Player {
     /// Milliseconds since `epoch` of the last device callback; 0 = never.
     last_cb: Arc<AtomicU64>,
     epoch: Instant,
+    /// Tells the audio-out thread to exit (and drop its stream).
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Shared state the device callback touches.
@@ -75,9 +83,11 @@ impl Player {
             failed: Arc::new(AtomicBool::new(false)),
             epoch,
         };
+        let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         {
             let sh = sh.clone();
+            let stop = stop.clone();
             // cpal streams are not Send on every platform; own it on a thread.
             // The thread is also the watchdog: a stream whose device went away
             // (headphones unplugged, Bluetooth dropped, sleep, default device
@@ -98,7 +108,7 @@ impl Player {
                     };
                     let mut device = default_device_name();
                     let mut last_check = Instant::now();
-                    loop {
+                    while !stop.load(Ordering::SeqCst) {
                         std::thread::sleep(Duration::from_millis(100));
                         let now_ms = sh.epoch.elapsed().as_millis() as u64;
                         let stalled = sh.playing.load(Ordering::SeqCst)
@@ -133,7 +143,7 @@ impl Player {
                 .map_err(|e| e.to_string())?;
         }
         ready_rx.recv().map_err(|_| "audio thread died".to_string())??;
-        Ok(Player { q: sh.q, source_rate: sh.source_rate, paused: sh.paused, playing: sh.playing, last_cb: sh.last_cb, epoch })
+        Ok(Player { q: sh.q, source_rate: sh.source_rate, paused: sh.paused, playing: sh.playing, last_cb: sh.last_cb, epoch, stop })
     }
 
     /// A player with no device: samples just accumulate (rendering to file).
@@ -145,6 +155,7 @@ impl Player {
             playing: Default::default(),
             last_cb: Default::default(),
             epoch: Instant::now(),
+            stop: Default::default(),
         }
     }
 
@@ -265,4 +276,18 @@ fn open_stream(sh: Shared) -> Result<cpal::Stream, String> {
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
     Ok(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drop_signals_audio_thread_to_stop() {
+        let p = Player::detached();
+        let stop = p.stop.clone();
+        assert!(!stop.load(Ordering::SeqCst));
+        drop(p);
+        assert!(stop.load(Ordering::SeqCst));
+    }
 }

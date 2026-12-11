@@ -130,6 +130,7 @@ impl SpeechManager {
             }
             h.push_back(text.to_string());
         }
+        drop(h);
         *self.history_pos.lock_ok() = None;
         if let Some(obs) = self.observer.lock_ok().as_ref() {
             obs(text);
@@ -302,12 +303,22 @@ struct PitchState {
     raised: bool,
 }
 
+/// Milliseconds one character may take at `rate` (0..=100): 300 slowest, 50 fastest.
+fn ms_per_char(rate: u8) -> f64 {
+    300.0 - 2.5 * f64::from(rate.min(100))
+}
+
+fn utterance_budget(rate: u8, chars: usize) -> Duration {
+    Duration::from_millis(4000 + (ms_per_char(rate) * chars as f64) as u64)
+}
+
 fn run(mut synth: Box<dyn Synth>, rx: mpsc::Receiver<Msg>, idle: Arc<AtomicBool>, tag: Arc<AtomicUsize>) {
     let mut queue: VecDeque<Utt> = VecDeque::new();
     let mut cur_lang = String::new();
     let mut pit = PitchState::default();
     let mut speaking = false;
     let mut paused = false;
+    let mut rate = 30u8; // until a Rate message: assume slow, so nothing is cut short
     // When the current utterance started and how long it may reasonably take.
     let mut deadline: Option<Instant> = None;
     loop {
@@ -319,7 +330,12 @@ fn run(mut synth: Box<dyn Synth>, rx: mpsc::Receiver<Msg>, idle: Arc<AtomicBool>
                 synth.cancel();
                 return;
             }
-            Ok(msg) => handle(msg, &mut synth, &mut queue, &mut speaking, &mut paused, &mut pit),
+            Ok(msg) => {
+                if let Msg::Rate(v) = &msg {
+                    rate = *v;
+                }
+                handle(msg, &mut synth, &mut queue, &mut speaking, &mut paused, &mut pit);
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -329,6 +345,9 @@ fn run(mut synth: Box<dyn Synth>, rx: mpsc::Receiver<Msg>, idle: Arc<AtomicBool>
             if matches!(m, Msg::Shutdown) {
                 synth.cancel();
                 return;
+            }
+            if let Msg::Rate(v) = &m {
+                rate = *v;
             }
             handle(m, &mut synth, &mut queue, &mut speaking, &mut paused, &mut pit);
         }
@@ -366,8 +385,7 @@ fn run(mut synth: Box<dyn Synth>, rx: mpsc::Receiver<Msg>, idle: Arc<AtomicBool>
                     }
                     cur_lang = lang;
                 }
-                // ~8 characters a second is far slower than any real rate.
-                deadline = Some(Instant::now() + Duration::from_millis(4000 + 125 * text.chars().count() as u64));
+                deadline = Some(Instant::now() + utterance_budget(rate, text.chars().count()));
                 synth.speak(&text);
                 speaking = true;
             }
@@ -433,6 +451,14 @@ fn handle(msg: Msg, synth: &mut Box<dyn Synth>, queue: &mut VecDeque<Utt>, speak
 mod tests {
     use super::*;
     use crate::speech::CaptureSynth;
+
+    #[test]
+    fn watchdog_budget_scales_with_rate() {
+        assert_eq!(ms_per_char(0) as u64, 300);
+        assert_eq!(ms_per_char(50) as u64, 175);
+        assert_eq!(ms_per_char(100) as u64, 50);
+        assert_eq!(utterance_budget(0, 100), Duration::from_millis(34000));
+    }
 
     /// A synth that takes 30ms per utterance, to test sequencing.
     struct Slow {

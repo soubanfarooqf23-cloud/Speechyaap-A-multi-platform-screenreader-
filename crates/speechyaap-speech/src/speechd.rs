@@ -78,6 +78,14 @@ impl SpeechD {
     }
 }
 
+/// `NNN-text` / `NNN text` -> (code, is-last-line, text); None if malformed
+/// (including non-ASCII where the code or separator should be).
+fn split_reply(line: &str) -> Option<(u32, bool, &str)> {
+    let head = line.get(..3).filter(|h| h.is_ascii())?;
+    let text = line.get(4..)?;
+    Some((head.parse().unwrap_or(0), line.as_bytes()[3] == b' ', text))
+}
+
 /// Splits SSIP replies (1xx-5xx) from asynchronous event notifications (7xx).
 fn read_loop(mut r: BufReader<impl std::io::Read>, tx: mpsc::Sender<(u32, Vec<String>)>, speaking: Arc<AtomicBool>) {
     let mut lines = vec![];
@@ -92,9 +100,8 @@ fn read_loop(mut r: BufReader<impl std::io::Read>, tx: mpsc::Sender<(u32, Vec<St
         if line.len() < 4 {
             continue;
         }
-        let code: u32 = line[..3].parse().unwrap_or(0);
-        let last = line.as_bytes()[3] == b' ';
-        lines.push(line[4..].to_string());
+        let Some((code, last, text)) = split_reply(line) else { continue };
+        lines.push(text.to_string());
         if !last {
             continue;
         }
@@ -179,6 +186,14 @@ impl Synth for SpeechD {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn split_reply_rejects_non_ascii_without_panic() {
+        assert_eq!(super::split_reply("200 ok"), Some((200, true, "ok")));
+        assert_eq!(super::split_reply("701-x"), Some((701, false, "x")));
+        assert_eq!(super::split_reply("\u{e9}200 x"), None);
+        assert_eq!(super::split_reply("20\u{e9}x"), None);
+    }
+
     use super::*;
     #[test]
     fn body_escaping() {
