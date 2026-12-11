@@ -127,3 +127,42 @@ Linux Docker: unit tests pass; `ci/linux-e2e.sh` 6/6 on first run in a fresh con
 Test-harness finding (pre-existing, reproduced on b951c79): running `ci/linux-e2e.sh` a second time in the same
 container fails 5/6 checks. CI runs it once per container so CI is unaffected, but the script is not re-entrant
 (likely leftover AT-SPI/GTK state). Logged as TEST-1, P3.
+
+## Batch D — performance (2026-12-11, macOS arm64)
+
+### Baseline measurements
+| Metric | Result | How |
+|---|---|---|
+| Focus event → synth call (synthetic) | p50 9–14 µs, p99 19–36 µs | `speechyaap --bench`, 2000 events, 3 runs |
+| Keyboard hook decision | ~80 ns/key | `--bench` |
+| Browse buffer, 19 000 items | 2.5–2.9 ms build; 22–35 ns/heading jump | `--bench` |
+| Focus handling, real apps | p50 0.4 ms, max 19 ms (n=15) | `SPEECHYAAP_LATENCY=1` + ci/macos-e2e.sh (TextEdit, Safari) |
+| Foreground (app switch) handling | p50 8.8 ms, max 15 ms (n=6) | same |
+| Audio first callback after push | 4–9 ms (stream running); 31–41 ms (after idle pause) | `--bench` (new section) |
+| Open output stream cost (idle) | **2.52 s CPU / 20 s = 12.6 % of a core** (our process + coreaudiod); 0.01 s when paused | `BENCH_AUDIO_CPU=1 --bench`, user idle throughout |
+| Worker RSS in e2e | 49–58 MB (Eloquence voice) | ci/macos-e2e.sh |
+
+Earlier "key to speech 1.7 s" log lines were a measurement artifact (stale key timestamp consumed by an
+unrelated later announcement); fixed in 1e244d0 so normal-priority speech also consumes the timer.
+
+APP-7 (synchronous ancestor walk on focus) is **not optimised**: measured focus handling is ≤19 ms in
+responsive apps, and hung apps are bounded by the 0.4 s AX timeout + the 3 s keyboard fail-open.
+
+### Changes
+| ID | Commit | Change | Measured effect |
+|---|---|---|---|
+| PERF-1 | f2e1602, 3da9aed | Pause the cpal output stream after 30 s of silence; resume on push via condvar wake (no 100 ms tick). | Idle stream cost 12.6 % → ~0 % of a core. Cost: first sound after ≥30 s silence starts ~30 ms later. (macOS Eloquence speech does not use this path; it affects sounds and the neural voice.) |
+| PERF-2 | f2e1602 | Notification Center banner poll walks text only when a window/child signature changes (forced walk every 10 s). | Ablation earlier: disabling the walk entirely cut idle CPU ~50 %; post-change A/B noisy (user active), new build lower in 3/3 pairs. |
+| PERF-3 | f2e1602 | Focus poll skips pid IPC when focus element unchanged. | Not separately measured. |
+| PERF-4 | e388f12 | MultiSynth no longer "downloads" an already-installed voice; this rebuilt the language synth on every switch when the neural engine is unavailable (seen in the log: Portuguese 5× in 2 min). | Compile + unit tests only. |
+
+### Open
+- **MEM-1 (P2, open):** worker footprint grows with accessibility activity (14 → 37 MB over 8 min while the user
+  was working; flat when idle). `leaks`: 0 unreachable bytes. Not our caches (checked). An autorelease pool on the
+  ax-events thread did **not** help (tested, reverted). Likely framework-internal (HIServices/AVSpeech); needs a
+  longer soak with MallocStackLogging on a debuggable build.
+- macOS real-app e2e on the final build **not re-run**: the first attempt ran against a locked screen
+  (`loginwindow`), the user was active afterwards. Earlier run on 1e244d0 (before PERF-1..4): 26/26 pass, OCR skipped.
+- Windows/Linux performance not measured.
+
+Verification on `main` (e388f12): 113+ unit tests pass, clippy clean (macOS + Windows target), selftest 204/204, Linux Docker unit + e2e 6/6.
