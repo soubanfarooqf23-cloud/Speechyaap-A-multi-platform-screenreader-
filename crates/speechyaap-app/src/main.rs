@@ -670,12 +670,8 @@ static SIGNAL_TX: Mutex<Option<mpsc::Sender<AppEvent>>> = Mutex::new(None);
 fn install_signal_handler(tx: mpsc::Sender<AppEvent>) {
     static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     extern "C" fn on_signal(_: i32) {
+        // Async-signal-safe: only an atomic store; the watchdog thread sends Quit.
         ASKED.store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Ok(g) = SIGNAL_TX.try_lock() {
-            if let Some(t) = g.as_ref() {
-                let _ = t.send(AppEvent::Quit);
-            }
-        }
     }
     extern "C" {
         fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
@@ -685,7 +681,10 @@ fn install_signal_handler(tx: mpsc::Sender<AppEvent>) {
     // is stuck in a slow app, so a new Speechyaap never waits on this one.
     let _ = std::thread::Builder::new().name("quit-watchdog".into()).spawn(|| {
         while !ASKED.load(std::sync::atomic::Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if let Some(t) = SIGNAL_TX.lock_ok().as_ref() {
+            let _ = t.send(AppEvent::Quit);
         }
         std::thread::sleep(Duration::from_secs(2));
         std::process::exit(0);
@@ -701,6 +700,7 @@ extern "C" {
     fn getppid() -> i32;
     fn getpid() -> i32;
     fn kill(pid: i32, sig: i32) -> i32;
+    fn flock(fd: i32, op: i32) -> i32;
 }
 
 /// Another live Speechyaap worker has registered itself (it replaced ours).
@@ -732,6 +732,12 @@ fn take_over_running_worker(cfg_path: &std::path::Path) {
     let Some(dir) = cfg_path.parent() else { return };
     let pid_file = dir.join("speechyaap.pid");
     let me = unsafe { getpid() };
+    // Serialise simultaneous starts; released when `_lock` drops (or on exit).
+    let _ = std::fs::create_dir_all(dir);
+    let _lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join("speechyaap.pid.lock")).ok().inspect(|f| {
+        use std::os::fd::AsRawFd;
+        unsafe { flock(f.as_raw_fd(), 2) }; // LOCK_EX
+    });
     if let Some(old) = std::fs::read_to_string(&pid_file).ok().and_then(|s| s.trim().parse::<i32>().ok()).filter(|&p| p > 1 && p != me) {
         // Only a process that is really a Speechyaap worker.
         if is_worker_process(old) {

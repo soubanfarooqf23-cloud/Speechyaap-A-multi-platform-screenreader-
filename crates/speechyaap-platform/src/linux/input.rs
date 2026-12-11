@@ -129,6 +129,13 @@ fn keyboards() -> Vec<(PathBuf, Device)> {
 /// Grab one keyboard and run its capture thread. The path stays in `active`
 /// until the thread has released the device.
 fn start_device(path: PathBuf, mut dev: Device, router: Arc<InputRouter>, active: Active) -> Result<(), String> {
+    // A key still down at grab time would get its key-up only on our virtual device (stuck key elsewhere).
+    for _ in 0..50 {
+        if dev.get_key_state().map_or(true, |s| s.iter().next().is_none()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     let grabbed = dev.grab().is_ok();
     let mut vdev = if grabbed {
         let keys = dev.supported_keys().map(|k| k.iter().collect::<evdev::AttributeSet<KeyCode>>());

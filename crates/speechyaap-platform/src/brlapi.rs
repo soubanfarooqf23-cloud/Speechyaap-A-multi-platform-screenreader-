@@ -44,6 +44,7 @@ impl BrlApi {
         let addr = if host.contains(':') { host.to_string() } else { format!("{host}:4101") };
         let s = TcpStream::connect(&addr).map_err(|e| format!("BRLTTY not reachable at {addr}: {e}"))?;
         s.set_read_timeout(Some(Duration::from_secs(3))).ok();
+        s.set_write_timeout(Some(Duration::from_secs(1))).ok();
         let mut b = BrlApi { s, cells: 0 };
         let (ty, _) = b.recv()?;
         if ty != T_VERSION {
@@ -189,6 +190,20 @@ pub mod keys {
     }
 }
 
+/// One packet: 8-byte header (len, type) + body. Bytes beyond the 64 KiB cap
+/// are discarded so the stream stays in sync.
+fn read_packet<R: Read>(r: &mut R) -> std::io::Result<(u32, Vec<u8>)> {
+    let mut h = [0u8; 8];
+    r.read_exact(&mut h)?;
+    let len = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as u64;
+    let ty = u32::from_be_bytes([h[4], h[5], h[6], h[7]]);
+    let keep = len.min(1 << 16);
+    let mut body = vec![0u8; keep as usize];
+    r.read_exact(&mut body)?;
+    std::io::copy(&mut r.take(len - keep), &mut std::io::sink())?;
+    Ok((ty, body))
+}
+
 impl BrlApi {
     /// Read display keys on a thread and hand each key code to `f`.
     pub fn spawn_key_reader(&self, f: impl Fn(u64) + Send + 'static) -> Result<(), String> {
@@ -197,16 +212,7 @@ impl BrlApi {
         std::thread::Builder::new()
             .name("braille-keys".into())
             .spawn(move || loop {
-                let mut h = [0u8; 8];
-                if s.read_exact(&mut h).is_err() {
-                    return;
-                }
-                let len = u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as usize;
-                let ty = u32::from_be_bytes([h[4], h[5], h[6], h[7]]);
-                let mut body = vec![0u8; len.min(1 << 16)];
-                if s.read_exact(&mut body).is_err() {
-                    return;
-                }
+                let Ok((ty, body)) = read_packet(&mut s) else { return };
                 if ty == T_KEY && body.len() >= 8 {
                     let hi = u32::from_be_bytes([body[0], body[1], body[2], body[3]]) as u64;
                     let lo = u32::from_be_bytes([body[4], body[5], body[6], body[7]]) as u64;
@@ -236,6 +242,21 @@ impl BrailleDisplay for BrlApi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn oversized_packet_is_drained() {
+        let mut d = Vec::new();
+        d.extend_from_slice(&(70_000u32).to_be_bytes());
+        d.extend_from_slice(&T_KEY.to_be_bytes());
+        d.extend(std::iter::repeat_n(7u8, 70_000));
+        d.extend_from_slice(&2u32.to_be_bytes());
+        d.extend_from_slice(&T_ACK.to_be_bytes());
+        d.extend_from_slice(&[1, 2]);
+        let mut r = std::io::Cursor::new(d);
+        let (ty, body) = read_packet(&mut r).unwrap();
+        assert_eq!((ty, body.len()), (T_KEY, 1 << 16));
+        assert_eq!(read_packet(&mut r).unwrap(), (T_ACK, vec![1, 2]));
+    }
+
     #[test]
     fn key_decoding() {
         use keys::*;
