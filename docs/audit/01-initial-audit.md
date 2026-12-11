@@ -108,3 +108,22 @@ Verification on merged `main` (7799a5c):
 - Not run: macOS real-app e2e (drives the user's live desktop), VoiceOver/NVDA/Orca interop.
 
 Open from A/B: Windows missed key-up after secure desktop; Windows LL-hook removal watchdog; Linux hot-plug polls `evdev::enumerate()` every 2 s (inotify would be cheaper); a permanently failing uinput would re-grab every 2 s.
+
+## Batch C results (2026-12-11)
+
+| ID | Status | Commit | Notes |
+|---|---|---|---|
+| CORE-4 | **Fixed** | 50bd817 | `Player` has a stop flag set in `Drop`; audio-out thread exits within ~100 ms and drops the stream. Thread exit not observed (needs an output device in tests). |
+| CORE-7 | **Fixed** | 50bd817 | Watchdog budget = 4 s + (300 − 2.5·rate) ms/char; rate tracked from `Msg::Rate` (sent at startup by app.rs:840). |
+| CORE-15 | **Fixed** | 50bd817 | History guard dropped before observer runs. |
+| CORE-10 | **Fixed** | 50bd817 | speechd reply parsing uses checked slicing, skips non-ASCII codes. |
+| APP-4 | **Fixed** | 3b044d8 | Broken config kept as `config.toml.bad` (user told so); last good config kept as `.toml.bak`; tmp file fsynced before rename. |
+| APP-5 | **Fixed** | 3b044d8 | Log rotates at 2 MB while running. |
+| PLAT-1, PLAT-8 | **Fixed (compile only)** | 3b044d8 | Observer registration counted; retry every 2 s up to 5 times; run-loop source removed on drop. |
+
+Verification on merged `main`: macOS 110 unit tests pass, clippy clean (macOS + Windows target), selftest 204/204.
+Linux Docker: unit tests pass; `ci/linux-e2e.sh` 6/6 on first run in a fresh container.
+
+Test-harness finding (pre-existing, reproduced on b951c79): running `ci/linux-e2e.sh` a second time in the same
+container fails 5/6 checks. CI runs it once per container so CI is unaffected, but the script is not re-entrant
+(likely leftover AT-SPI/GTK state). Logged as TEST-1, P3.
