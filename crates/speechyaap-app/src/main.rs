@@ -337,8 +337,12 @@ fn os_speak(text: &str) {
     #[cfg(target_os = "macos")]
     quiet(Command::new("say").arg(text));
     #[cfg(windows)]
-    quiet(Command::new("powershell").args(["-NoProfile", "-Command", &format!(
-        "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('{}')", text.replace('\'', "''"))]));
+    {
+        // CREATE_NO_WINDOW: a console window would take focus from the user's app.
+        use std::os::windows::process::CommandExt;
+        quiet(Command::new("powershell").creation_flags(0x0800_0000).args(["-NoProfile", "-Command", &format!(
+            "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('{}')", text.replace('\'', "''"))]));
+    }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let spd = Command::new("spd-say").arg(text).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
