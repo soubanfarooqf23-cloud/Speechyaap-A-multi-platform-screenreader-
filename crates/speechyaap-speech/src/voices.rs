@@ -5,6 +5,7 @@
 //! (Hindustani), so the Urdu voice is the Hindi voice with its phonemizer
 //! switched to eSpeak NG's Urdu rules, which read Urdu script.
 
+use speechyaap_core::LockExt;
 use std::path::{Path, PathBuf};
 
 const BASE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models";
@@ -92,7 +93,7 @@ pub fn install(lang: &str) -> Result<PathBuf, String> {
     // One download per voice at a time, process-wide.
     static BUSY: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     loop {
-        let mut b = BUSY.lock().unwrap();
+        let mut b = BUSY.lock_ok();
         if !b.iter().any(|l| l == lang) {
             b.push(lang.to_string());
             break;
@@ -101,7 +102,7 @@ pub fn install(lang: &str) -> Result<PathBuf, String> {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     let r = install_inner(lang);
-    BUSY.lock().unwrap().retain(|l| l != lang);
+    BUSY.lock_ok().retain(|l| l != lang);
     r
 }
 

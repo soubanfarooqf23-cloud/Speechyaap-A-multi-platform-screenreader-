@@ -7,6 +7,7 @@
 //! 3. otherwise the main voice, while the neural voice downloads in the
 //!    background (when automatic downloads are on).
 
+use speechyaap_core::LockExt;
 use crate::neural::NeuralSynth;
 use speechyaap_core::speech::{Synth, VoiceInfo};
 use std::collections::{HashMap, HashSet};
@@ -67,7 +68,7 @@ impl MultiSynth {
         if !self.auto_download || crate::voices::package_for(lang).is_none() {
             return;
         }
-        if !self.downloading.lock().unwrap().insert(lang.to_string()) {
+        if !self.downloading.lock_ok().insert(lang.to_string()) {
             return;
         }
         let (lang, downloading, finished) = (lang.to_string(), self.downloading.clone(), self.finished.clone());
@@ -75,11 +76,11 @@ impl MultiSynth {
             match crate::voices::install(&lang) {
                 Ok(p) => {
                     log::info!("installed {} voice at {}", speechyaap_core::speech::lang::name(&lang), p.display());
-                    finished.lock().unwrap().insert(lang.clone());
+                    finished.lock_ok().insert(lang.clone());
                 }
                 Err(e) => log::warn!("{e}"),
             }
-            downloading.lock().unwrap().remove(&lang);
+            downloading.lock_ok().remove(&lang);
         });
     }
 }
@@ -162,7 +163,7 @@ impl Synth for MultiSynth {
             return true;
         }
         // A finished download replaces whatever stood in for the voice.
-        if self.finished.lock().unwrap().remove(lang) {
+        if self.finished.lock_ok().remove(lang) {
             self.others.remove(lang);
         }
         if !self.others.contains_key(lang) {

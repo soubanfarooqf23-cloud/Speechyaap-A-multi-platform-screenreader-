@@ -5,6 +5,7 @@
 //! linear resampling to the device rate. `clear` empties the queue, so a
 //! cancelled utterance stops within one device buffer (a few milliseconds).
 
+use speechyaap_core::LockExt;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -119,7 +120,7 @@ impl Player {
                                     log::warn!("audio: reopen failed: {e}");
                                     // Nothing can play: drop the audio so the
                                     // speech queue is not stuck waiting on it.
-                                    let mut q = sh.q.lock().unwrap();
+                                    let mut q = sh.q.lock_ok();
                                     q.samples.clear();
                                     sh.playing.store(false, Ordering::SeqCst);
                                     std::thread::sleep(Duration::from_millis(400));
@@ -148,7 +149,7 @@ impl Player {
     }
 
     pub fn take(&self) -> Vec<f32> {
-        let mut q = self.q.lock().unwrap();
+        let mut q = self.q.lock_ok();
         self.playing.store(false, Ordering::SeqCst);
         q.samples.drain(..).collect()
     }
@@ -158,7 +159,7 @@ impl Player {
     }
 
     pub fn push(&self, s: &[f32], volume: f32) {
-        let mut q = self.q.lock().unwrap();
+        let mut q = self.q.lock_ok();
         if !self.playing.load(Ordering::SeqCst) {
             // Start the stall clock from the first sample, not the last
             // callback of a previous utterance.
@@ -169,7 +170,7 @@ impl Player {
     }
 
     pub fn clear(&self) {
-        let mut q = self.q.lock().unwrap();
+        let mut q = self.q.lock_ok();
         q.samples.clear();
         q.frac = 0.0;
         self.playing.store(false, Ordering::SeqCst);

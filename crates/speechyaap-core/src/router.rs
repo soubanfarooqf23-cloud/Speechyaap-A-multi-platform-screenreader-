@@ -5,6 +5,7 @@
 //! because only the hook can swallow a key. The router therefore never blocks:
 //! it takes one short-lived lock and pushes work onto the event channel.
 
+use crate::sync::LockExt;
 use crate::commands::Command;
 use crate::events::{AppEvent, EventSink};
 use crate::keymap::{is_bare_modifier_gesture, KeyMap};
@@ -155,7 +156,7 @@ impl InputRouter {
     /// A native hook that temporarily stopped receiving events may have
     /// missed key releases. Resume with the keyboard in a neutral state.
     pub fn reset_held_keys(&self) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock_ok();
         st.speechyaap_keys_down.clear();
         st.speechyaap_used = false;
         st.speechyaap_last_tap = None;
@@ -167,15 +168,15 @@ impl InputRouter {
     }
 
     pub fn set_pass_next(&self) {
-        self.state.lock().unwrap().pass_next = true;
+        self.state.lock_ok().pass_next = true;
     }
 
     fn send(&self, ev: AppEvent) {
-        let _ = self.sink.lock().unwrap().send(ev);
+        let _ = self.sink.lock_ok().send(ev);
     }
 
     pub fn handle(&self, ev: KeyEvent) -> Decision {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock_ok();
         let is_speechyaap_key = self.config.speechyaap_keys.contains(&ev.key);
 
         // --- The Speechyaap modifier itself.
@@ -216,7 +217,7 @@ impl InputRouter {
             if ev.key.is_modifier() && st.lone_modifier == Some(ev.key) && !speechyaap_down && !self.sleeping.load(Ordering::Relaxed) {
                 st.lone_modifier = None;
                 let g = Gesture::new(Mods::NONE, ev.key);
-                let cmd = self.keymap.lock().unwrap().lookup(&g, false);
+                let cmd = self.keymap.lock_ok().lookup(&g, false);
                 if let Some(cmd) = cmd {
                     drop(st);
                     self.send(AppEvent::Command { cmd, repeat: 0 });
@@ -278,7 +279,7 @@ impl InputRouter {
 
         if self.sleeping.load(Ordering::Relaxed) && !self.capture.load(Ordering::Relaxed) {
             // Sleep mode (NVDA's appModule sleepMode): only the toggle works.
-            if self.keymap.lock().unwrap().lookup(&gesture, false) == Some(Command::SleepMode) {
+            if self.keymap.lock_ok().lookup(&gesture, false) == Some(Command::SleepMode) {
                 st.swallowed.insert(ev.key, gesture);
                 drop(st);
                 self.send(AppEvent::Command { cmd: Command::SleepMode, repeat: 0 });
@@ -311,12 +312,12 @@ impl InputRouter {
         let browse_binding = browse && !typing_in_field && (!character || self.letter_navigation.load(Ordering::Relaxed));
         // Browse-mode chords win over the macOS Control+Option Speechyaap alias,
         // so control+alt+arrows navigate tables on every system.
-        let browse_raw = if browse_binding && !speechyaap_down { self.keymap.lock().unwrap().lookup_browse(&raw) } else { None };
-        let files = if !native_menu && !browse && self.file_manager.load(Ordering::Relaxed) { self.keymap.lock().unwrap().lookup_files(&gesture) } else { None };
+        let browse_raw = if browse_binding && !speechyaap_down { self.keymap.lock_ok().lookup_browse(&raw) } else { None };
+        let files = if !native_menu && !browse && self.file_manager.load(Ordering::Relaxed) { self.keymap.lock_ok().lookup_files(&gesture) } else { None };
         // Context keys: table cells (raw keys, so macOS control+option+arrows
         // move between cells), multi-line text, and the magnifier.
         let context = {
-            let km = self.keymap.lock().unwrap();
+            let km = self.keymap.lock_ok();
             let context_gesture = if speechyaap_down { &gesture } else { &raw };
             let table = (!native_menu && !browse && self.in_table.load(Ordering::Relaxed)).then(|| km.lookup_table(context_gesture)).flatten();
             let text = (!native_menu && !browse && self.in_text.load(Ordering::Relaxed)).then(|| km.lookup_text(context_gesture)).flatten();
@@ -324,7 +325,7 @@ impl InputRouter {
             let explore = (browse && self.exploring.load(Ordering::Relaxed)).then(|| km.lookup_explore(&gesture)).flatten();
             table.or(text).or(mag).or(explore)
         };
-        let addon = self.addon_keys.lock().unwrap().get(&gesture).copied();
+        let addon = self.addon_keys.lock_ok().get(&gesture).copied();
         if let Some(i) = addon.filter(|_| !self.input_help.load(Ordering::Relaxed)) {
             st.swallowed.insert(ev.key, gesture);
             drop(st);
@@ -333,9 +334,9 @@ impl InputRouter {
         }
         let nav_enter = (!native_menu && !browse && matches!(ev.key, Key::Enter | Key::NumpadEnter) && mods == Mods::NONE && self.nav_pending.swap(false, Ordering::Relaxed))
             .then_some(Command::Activate);
-        let mut cmd = nav_enter.or(browse_raw).or(context).or(files).or_else(|| self.keymap.lock().unwrap().lookup(&gesture, browse_binding));
+        let mut cmd = nav_enter.or(browse_raw).or(context).or(files).or_else(|| self.keymap.lock_ok().lookup(&gesture, browse_binding));
         if cmd.is_none() && !native_menu && !browse && self.escape_to_browse.load(Ordering::Relaxed) {
-            cmd = self.keymap.lock().unwrap().lookup_doc_focus(&gesture);
+            cmd = self.keymap.lock_ok().lookup_doc_focus(&gesture);
         }
 
         if self.input_help.load(Ordering::Relaxed) {

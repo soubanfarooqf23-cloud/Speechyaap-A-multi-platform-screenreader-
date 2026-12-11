@@ -1,6 +1,7 @@
 //! UI Automation backend: [`Accessible`] over `IUIAutomationElement`, plus
 //! the COM event handlers that feed Speechyaap's event loop.
 
+use speechyaap_core::LockExt;
 use speechyaap_core::events::{AppEvent, EventSink, Politeness};
 use speechyaap_core::model::{Accessible, Node, NodeInfo, Rect, Role, States, TextSnapshot};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -667,8 +668,8 @@ impl IUIAutomationFocusChangedEventHandler_Impl for FocusHandler_Impl {
     fn HandleFocusChangedEvent(&self, sender: Ref<IUIAutomationElement>) -> windows::core::Result<()> {
         if let Some(el) = sender.as_ref() {
             let n = UiaNode::node(el.clone());
-            *self.last.lock().unwrap() = Some(n.clone());
-            let _ = self.sink.lock().unwrap().send(AppEvent::Focus(n));
+            *self.last.lock_ok() = Some(n.clone());
+            let _ = self.sink.lock_ok().send(AppEvent::Focus(n));
         }
         Ok(())
     }
@@ -690,7 +691,7 @@ impl IUIAutomationPropertyChangedEventHandler_Impl for PropertyHandler_Impl {
             } else {
                 AppEvent::StateChanged(n)
             };
-            let _ = self.sink.lock().unwrap().send(ev);
+            let _ = self.sink.lock_ok().send(ev);
         }
         Ok(())
     }
@@ -728,7 +729,7 @@ impl IUIAutomationEventHandler_Impl for AutomationHandler_Impl {
             } else {
                 return Ok(());
             };
-            let _ = self.sink.lock().unwrap().send(ev);
+            let _ = self.sink.lock_ok().send(ev);
         }
         Ok(())
     }
@@ -755,7 +756,7 @@ impl IUIAutomationNotificationEventHandler_Impl for NotificationHandler_Impl {
             } else {
                 Politeness::Polite
             };
-            let _ = self.sink.lock().unwrap().send(AppEvent::Announcement(text, pol));
+            let _ = self.sink.lock_ok().send(AppEvent::Announcement(text, pol));
         }
         Ok(())
     }

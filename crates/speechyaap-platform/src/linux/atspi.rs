@@ -1,5 +1,6 @@
 //! AT-SPI2 over D-Bus (pure Rust, via zbus).
 
+use speechyaap_core::LockExt;
 use speechyaap_core::events::{AppEvent, EventSink, Politeness};
 use speechyaap_core::model::{Accessible, Node, NodeInfo, Rect, Role, States, TextSnapshot};
 use std::collections::HashMap;
@@ -445,11 +446,11 @@ pub fn spawn_events(conn: Arc<Connection>, sink: EventSink, last_focus: Arc<Mute
                 let Some((kind, d1, _d2, any)) = event_fields(&msg) else { continue };
                 let ev = match (iface.as_str(), member.as_str(), kind.as_str()) {
                     ("org.a11y.atspi.Event.Object", "StateChanged", "focused") if d1 == 1 => {
-                        *last_focus.lock().unwrap() = Some(node.clone());
+                        *last_focus.lock_ok() = Some(node.clone());
                         AppEvent::Focus(node)
                     }
                     ("org.a11y.atspi.Event.Focus", "Focus", _) => {
-                        *last_focus.lock().unwrap() = Some(node.clone());
+                        *last_focus.lock_ok() = Some(node.clone());
                         AppEvent::Focus(node)
                     }
                     ("org.a11y.atspi.Event.Object", "StateChanged", "checked" | "expanded" | "pressed" | "selected" | "indeterminate" | "busy" | "editable" | "read-only") => AppEvent::StateChanged(node),

@@ -259,7 +259,7 @@ impl App {
                 }
                 false
             };
-            let ready = self.selection_owner.as_ref().map_or(true, in_window);
+            let ready = self.selection_owner.as_ref().is_none_or(in_window);
             if ready && !now.is_empty() && (now != *title || path.as_ref().zip(self.platform.current_folder().as_ref()).is_some_and(|(a,b)| a != b)) {
                 self.folder_before = None;
                 return self.announce_folder();

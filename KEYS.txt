@@ -43,11 +43,15 @@ speechyaap+alt+s                   Cycles sound split: Speechyaap in the left ea
 speechyaap+shift+d                 Cycles audio ducking: lower other apps while Speechyaap speaks, always, or never
 
 ## braille
+speechyaap+alt+b                   Moves the braille display to the focus
 speechyaap+alt+t                   Cycles braille mode: follow cursors, or show speech output
+speechyaap+control+alt+b           Turns the braille cursor on or off
 speechyaap+control+b               Cycles the braille table: computer braille, grade 1, grade 2
 speechyaap+control+t               Toggles braille tethering between focus and review
 speechyaap+pageDown                Scrolls the braille display forward
 speechyaap+pageUp                  Scrolls the braille display back
+speechyaap+shift+pageDown          Moves the braille display to the next line
+speechyaap+shift+pageUp            Moves the braille display to the previous line
 
 ## browseMode
 ,                                  Moves past the end of the current container (list, table) (browse mode)
@@ -321,5 +325,6 @@ speechyaap+f1                      Logs developer information about the navigato
 speechyaap+k                       Reports the destination URL of the link under the caret or navigator
 
 ## vision
+speechyaap+alt+escape              Reports whether the screen curtain is on
 speechyaap+control+escape          Toggles the screen curtain (blacks out the screen for privacy)
 speechyaap+r                       Recognizes the text of the navigator object or window with on-device OCR

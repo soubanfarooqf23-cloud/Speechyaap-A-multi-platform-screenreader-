@@ -6,6 +6,7 @@ pub mod ffi;
 pub mod input;
 pub mod system;
 
+use speechyaap_core::LockExt;
 use ax::{application, system_wide, MacNode};
 use ffi::*;
 use speechyaap_core::events::EventSink;
@@ -43,12 +44,12 @@ impl Platform for MacPlatform {
 
     fn check_permissions(&self, prompt: bool) -> Result<(), String> {
         let trusted = unsafe {
-            if prompt {
-                let key = CF::retained(kAXTrustedCheckOptionPrompt).unwrap();
-                let opts = cfdict(&[(&key, kCFBooleanTrue)]);
-                AXIsProcessTrustedWithOptions(opts.0) != 0
-            } else {
-                AXIsProcessTrusted() != 0
+            match prompt.then(|| CF::retained(kAXTrustedCheckOptionPrompt)).flatten() {
+                Some(key) => {
+                    let opts = cfdict(&[(&key, kCFBooleanTrue)]);
+                    AXIsProcessTrustedWithOptions(opts.0) != 0
+                }
+                None => AXIsProcessTrusted() != 0,
             }
         };
         if trusted {
@@ -123,10 +124,8 @@ impl Platform for MacPlatform {
                         let sub = n.get_string("AXSubrole");
                         let role = n.role_str();
                         let key = Accessible::key(&n);
-                        if (sub == "AXMenuExtra" || role == "AXMenuBarItem") && seen.insert(key) && sub != "AXMenuBarItem" {
-                            if sub == "AXMenuExtra" {
-                                v.push(Arc::new(n) as Node);
-                            }
+                        if (sub == "AXMenuExtra" || role == "AXMenuBarItem") && seen.insert(key) && sub != "AXMenuBarItem" && sub == "AXMenuExtra" {
+                            v.push(Arc::new(n) as Node);
                         }
                     }
                     x -= 10.0;
@@ -240,7 +239,7 @@ impl Platform for MacPlatform {
         // macOS has no public magnification API: drive the built-in Zoom
         // (which follows focus and the text cursor by itself) with its
         // keyboard shortcuts, and invert colours with the display transfer.
-        let mut z = self.zoom.lock().unwrap();
+        let mut z = self.zoom.lock_ok();
         let key = |k: &str| system::inject(&SyntheticInput::Key(k.into()));
         if level > 1.0 && z.0 <= 1.0 {
             if !system::zoom_shortcuts_enabled() {
@@ -331,14 +330,6 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-#[cfg(test)]
-mod folder_tests {
-    #[test]
-    fn decodes_file_urls() {
-        assert_eq!(super::percent_decode("/Users/me/My%20Files/"), "/Users/me/My Files/");
-    }
-}
-
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     fn CFURLCreateFilePathURL(alloc: *const std::ffi::c_void, url: *const std::ffi::c_void, err: *mut *const std::ffi::c_void) -> *const std::ffi::c_void;
@@ -355,5 +346,13 @@ fn file_path_of(u: &ffi::CF) -> Option<String> {
         let path_url = ffi::CF::owned(CFURLCreateFilePathURL(std::ptr::null(), u.0, std::ptr::null_mut()))?;
         let s = ffi::CF::owned(CFURLCopyFileSystemPath(path_url.0, 0))?;
         s.as_string().filter(|p| p.starts_with('/'))
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    #[test]
+    fn decodes_file_urls() {
+        assert_eq!(super::percent_decode("/Users/me/My%20Files/"), "/Users/me/My Files/");
     }
 }

@@ -1,5 +1,6 @@
 //! AXUIElement-backed implementation of [`Accessible`].
 
+use speechyaap_core::LockExt;
 use super::ffi::*;
 use speechyaap_core::model::{Accessible, Node, NodeInfo, Rect, Role, States, TextSnapshot};
 use std::sync::{Arc, OnceLock};
@@ -81,7 +82,7 @@ pub fn attr(name: &'static str) -> CFStringRef {
     use std::collections::HashMap;
     use std::sync::Mutex;
     static CACHE: OnceLock<Mutex<HashMap<&'static str, CF>>> = OnceLock::new();
-    let mut m = CACHE.get_or_init(Default::default).lock().unwrap();
+    let mut m = CACHE.get_or_init(Default::default).lock_ok();
     m.entry(name).or_insert_with(|| cfstr(name)).0
 }
 

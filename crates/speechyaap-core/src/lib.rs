@@ -15,8 +15,11 @@ pub mod model;
 pub mod platform;
 pub mod router;
 pub mod speech;
+pub mod sync;
 pub mod table;
 pub mod text;
+
+pub use sync::LockExt;
 
 pub const NAME: &str = "Speechyaap";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

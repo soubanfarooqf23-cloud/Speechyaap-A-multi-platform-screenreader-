@@ -5,6 +5,7 @@ pub mod input;
 pub mod system;
 pub mod uia;
 
+use speechyaap_core::LockExt;
 use speechyaap_core::events::{AppEvent, EventSink};
 use speechyaap_core::model::{Node, Rect};
 use speechyaap_core::platform::{Battery, Platform, SyntheticInput};
@@ -48,7 +49,7 @@ impl Platform for WinPlatform {
     }
 
     fn start_events(&self, sink: EventSink) -> Result<(), String> {
-        *self.screen_reader_was.lock().unwrap() = Some(system::set_screen_reader_flag(true));
+        *self.screen_reader_was.lock_ok() = Some(system::set_screen_reader_flag(true));
         uia::register(sink.clone(), self.last_focus.clone())?;
         let stop = self.stop.clone();
         let follow = self.follow_mouse.clone();
@@ -96,7 +97,7 @@ impl Platform for WinPlatform {
 
     fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(was) = self.screen_reader_was.lock().unwrap().take() {
+        if let Some(was) = self.screen_reader_was.lock_ok().take() {
             system::set_screen_reader_flag(was);
         }
         let _ = system::set_screen_curtain(false);
@@ -105,7 +106,7 @@ impl Platform for WinPlatform {
     fn focused(&self) -> Option<Node> {
         ensure_com();
         let u = uia()?;
-        unsafe { u.auto.GetFocusedElement().ok().map(UiaNode::node) }.or_else(|| self.last_focus.lock().unwrap().clone())
+        unsafe { u.auto.GetFocusedElement().ok().map(UiaNode::node) }.or_else(|| self.last_focus.lock_ok().clone())
     }
 
     fn foreground_window(&self) -> Option<Node> {

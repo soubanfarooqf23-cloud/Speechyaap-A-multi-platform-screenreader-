@@ -1,5 +1,6 @@
 //! WH_KEYBOARD_LL hook.
 
+use speechyaap_core::LockExt;
 use speechyaap_core::keys::{Key, KeyEvent, Mods};
 use speechyaap_core::router::{Decision, InputRouter};
 use std::collections::HashSet;
@@ -115,7 +116,7 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
     let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
     let key = map_vk(kb.vkCode, kb.flags.0 & LLKHF_EXTENDED != 0);
     let repeat = {
-        let mut g = DOWN.lock().unwrap();
+        let mut g = DOWN.lock_ok();
         let set = g.get_or_insert_with(HashSet::new);
         if down { !set.insert(kb.vkCode) } else {
             set.remove(&kb.vkCode);

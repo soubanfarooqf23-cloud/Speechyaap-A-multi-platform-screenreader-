@@ -3,6 +3,7 @@
 pub mod atspi;
 pub mod input;
 
+use speechyaap_core::LockExt;
 use speechyaap_core::events::EventSink;
 use speechyaap_core::model::{Node, Rect};
 use speechyaap_core::platform::{Battery, MouseButton, Platform, SyntheticInput};
@@ -92,7 +93,7 @@ impl Platform for LinuxPlatform {
         std::thread::spawn(move || {
             for ev in rx {
                 if let speechyaap_core::events::AppEvent::Foreground { window: Some(w), .. } = &ev {
-                    *last_window.lock().unwrap() = Some(w.clone());
+                    *last_window.lock_ok() = Some(w.clone());
                 }
                 if sink.send(ev).is_err() {
                     return;
@@ -111,11 +112,11 @@ impl Platform for LinuxPlatform {
     }
 
     fn focused(&self) -> Option<Node> {
-        self.last_focus.lock().unwrap().clone()
+        self.last_focus.lock_ok().clone()
     }
 
     fn foreground_window(&self) -> Option<Node> {
-        if let Some(w) = self.last_window.lock().unwrap().clone() {
+        if let Some(w) = self.last_window.lock_ok().clone() {
             return Some(w);
         }
         // Walk up from the focus to its frame/window.

@@ -8,6 +8,10 @@ pub use files::native_file_key;
 mod menu;
 mod picker;
 
+use speechyaap_core::LockExt;
+
+/// How much the pitch rises (0..100 scale) for a spoken capital letter.
+const CAP_PITCH_BOOST: u8 = 25;
 use speechyaap_agent::{providers::VisionModel, AgentIo, Band, Scene, SubtitleReader};
 use speechyaap_core::braille::{object_region, BrailleHandler, BrailleViewer};
 use speechyaap_core::browse::{is_quick_nav, quick_nav_label, BrowseBuffer};
@@ -331,7 +335,19 @@ impl App {
     }
     fn say_char(&mut self, c: char) {
         let name = char_name(c);
-        self.answer(name);
+        match self.cap_pitch(c) {
+            Some(p) => {
+                let t = self.cfg.apply_dictionary(&name);
+                self.viewer(&t);
+                self.speech.cancel();
+                self.speech.speak_pitched(t, Priority::Now, 0, true, Some(p));
+            }
+            None => self.answer(name),
+        }
+    }
+    /// Raised pitch for a spoken capital letter, when enabled.
+    fn cap_pitch(&self, c: char) -> Option<u8> {
+        (self.cfg.speech.cap_pitch_change && c.is_uppercase()).then(|| self.cfg.speech.pitch.saturating_add(CAP_PITCH_BOOST).min(100))
     }
 
     // --- main loop ------------------------------------------------------
@@ -1329,7 +1345,7 @@ impl App {
             // Still nothing after every retry: a custom-drawn window (games,
             // some Java and cross-platform apps). Offer text recognition.
             self.empty_retries += 1;
-            let key = self.router.keymap.lock().unwrap().gestures_for(Command::OcrNavigator).into_iter().next();
+            let key = self.router.keymap.lock_ok().gestures_for(Command::OcrNavigator).into_iter().next();
             if let Some(k) = key {
                 self.say(format!("This window shows nothing to screen readers. Press {} to read it with text recognition.", k.spoken()));
             }
@@ -1492,7 +1508,7 @@ impl App {
                 // word "at" the caret is the following space: read the word passed.
                 let at_word_end = unit == Unit::Word
                     && old.as_ref().is_some_and(|o| o.text == new.text && new.caret > o.caret)
-                    && v.char_at(new.caret).map_or(true, |c| !c.is_alphanumeric())
+                    && v.char_at(new.caret).is_none_or(|c| !c.is_alphanumeric())
                     && v.char_at(new.caret - 1).is_some_and(char::is_alphanumeric);
                 let t = v.unit_text(if at_word_end { new.caret - 1 } else { new.caret }, unit);
                 if t.trim().is_empty() {
@@ -1608,7 +1624,14 @@ impl App {
             return;
         }
         if self.cfg.keyboard.speak_typed_chars && !self.focus_info.role.eq(&Role::PasswordEdit) {
-            self.say(char_name(c));
+            let t = char_name(c);
+            match self.cap_pitch(c) {
+                Some(p) => {
+                    self.viewer(&t);
+                    self.speech.speak_pitched(t, Priority::Normal, 0, false, Some(p));
+                }
+                None => self.say(t),
+            }
         }
         if c.is_alphanumeric() || c == '\'' {
             self.typed_word.push(c);
@@ -2376,7 +2399,7 @@ impl App {
             AgentGoal => self.agent_goal(),
             AgentStop => {
                 self.agent_cancel.store(true, Ordering::SeqCst);
-                if let Some(p) = self.agent_pending.lock().unwrap().take() {
+                if let Some(p) = self.agent_pending.lock_ok().take() {
                     let _ = p.send(false);
                 }
                 self.answer("agent stopped");
@@ -2385,7 +2408,7 @@ impl App {
             SubtitlesRegion => {
                 self.subtitle_band = self.subtitle_band.next();
                 if let Some(s) = &self.subtitles {
-                    *s.band.lock().unwrap() = self.subtitle_band;
+                    *s.band.lock_ok() = self.subtitle_band;
                 }
                 let l = self.subtitle_band.label();
                 self.answer(format!("watching {l}"));
@@ -2871,6 +2894,7 @@ impl App {
     }
 
     pub fn apply_speech_settings(&self) {
+        speechyaap_core::speech::symbols::set_say_cap(self.cfg.speech.say_cap_before_capitals);
         self.speech.set_rate(self.cfg.speech.rate);
         self.speech.set_pitch(self.cfg.speech.pitch);
         self.speech.set_volume(self.cfg.speech.volume);
@@ -2929,7 +2953,7 @@ impl App {
                     let n = s.elements.len();
                     let msg = format!("{} {n} elements. Use speechyaap alt down arrow to explore, speechyaap alt enter to click.", s.summary);
                     log::info!("agent describe ({}) in {:?}: {} elements", s.source, t0.elapsed(), n);
-                    *scene.lock().unwrap() = Some(s);
+                    *scene.lock_ok() = Some(s);
                     msg
                 }
                 Err(e) => format!("Agent error: {e}"),
@@ -2939,7 +2963,7 @@ impl App {
     }
 
     fn agent_step(&mut self, fwd: bool) {
-        let guard = self.scene.lock().unwrap();
+        let guard = self.scene.lock_ok();
         let Some(scene) = guard.as_ref() else {
             drop(guard);
             return self.answer("no scene. Press speechyaap g first");
@@ -2961,12 +2985,12 @@ impl App {
     }
 
     fn agent_activate(&mut self) {
-        let pending = self.agent_pending.lock().unwrap().take();
+        let pending = self.agent_pending.lock_ok().take();
         if let Some(p) = pending {
             let _ = p.send(true);
             return self.answer("allowed");
         }
-        let el = self.scene_idx.and_then(|i| self.scene.lock().unwrap().as_ref().and_then(|s| s.elements.get(i).cloned()));
+        let el = self.scene_idx.and_then(|i| self.scene.lock_ok().as_ref().and_then(|s| s.elements.get(i).cloned()));
         match el {
             Some(e) => {
                 let (x, y) = e.rect.center();
@@ -3006,13 +3030,13 @@ impl App {
                 }),
                 approve: Box::new(move |what| {
                     let (atx, arx) = mpsc::channel();
-                    *p2.lock().unwrap() = Some(atx);
+                    *p2.lock_ok() = Some(atx);
                     if sounds {
                         p3.play(Earcon::Notification);
                     }
                     let _ = ask_tx.send(AppEvent::Speak(format!("Agent wants to {what}. Press speechyaap alt enter to allow, or speechyaap shift g to stop.")));
                     let ok = arx.recv_timeout(Duration::from_secs(60)).unwrap_or(false);
-                    p2.lock().unwrap().take();
+                    p2.lock_ok().take();
                     ok
                 }),
                 cancelled: cancel,

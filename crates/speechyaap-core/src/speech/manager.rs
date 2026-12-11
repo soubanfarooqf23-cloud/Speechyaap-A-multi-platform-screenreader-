@@ -4,6 +4,7 @@
 //! continues. That gives a fixed, tiny latency between an accessibility event
 //! and the synth call, independent of how slow the engine is.
 
+use crate::sync::LockExt;
 use super::Synth;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -53,7 +54,7 @@ type SynthAction = Box<dyn FnOnce(&mut dyn Synth) + Send>;
 pub type SpeechObserver = Box<dyn Fn(&str) + Send>;
 
 enum Msg {
-    Speak { text: String, prio: Priority, tag: usize, lang: String },
+    Speak { text: String, prio: Priority, tag: usize, lang: String, pitch: Option<u8> },
     Cancel,
     Pause(bool),
     Rate(u8),
@@ -111,26 +112,26 @@ impl SpeechManager {
     /// Turn automatic language switching on (with the user's language) or
     /// off (None).
     pub fn set_auto_language(&self, own: Option<String>) {
-        *self.language.lock().unwrap() = own;
+        *self.language.lock_ok() = own;
     }
 
     pub fn mode(&self) -> SpeechMode {
-        *self.mode.lock().unwrap()
+        *self.mode.lock_ok()
     }
     pub fn set_mode(&self, m: SpeechMode) {
-        *self.mode.lock().unwrap() = m;
+        *self.mode.lock_ok() = m;
     }
 
     fn record(&self, text: &str) {
-        let mut h = self.history.lock().unwrap();
+        let mut h = self.history.lock_ok();
         if h.back().map(|s| s.as_str()) != Some(text) {
             if h.len() == HISTORY_CAP {
                 h.pop_front();
             }
             h.push_back(text.to_string());
         }
-        *self.history_pos.lock().unwrap() = None;
-        if let Some(obs) = self.observer.lock().unwrap().as_ref() {
+        *self.history_pos.lock_ok() = None;
+        if let Some(obs) = self.observer.lock_ok().as_ref() {
             obs(text);
         }
     }
@@ -156,6 +157,12 @@ impl SpeechManager {
     }
 
     pub fn speak_tagged(&self, text: impl Into<String>, prio: Priority, tag: usize, on_demand: bool) {
+        self.speak_pitched(text, prio, tag, on_demand, None);
+    }
+
+    /// Like `speak_tagged`, with this utterance spoken at `pitch` (0..100) and the
+    /// base pitch restored afterwards.
+    pub fn speak_pitched(&self, text: impl Into<String>, prio: Priority, tag: usize, on_demand: bool, pitch: Option<u8>) {
         let text = text.into();
         if text.trim().is_empty() {
             return;
@@ -164,7 +171,7 @@ impl SpeechManager {
             SpeechMode::Off => return,
             SpeechMode::OnDemand if !on_demand => return,
             SpeechMode::Beeps if !on_demand => {
-                if let Some(b) = self.beep.lock().unwrap().as_ref() {
+                if let Some(b) = self.beep.lock_ok().as_ref() {
                     b();
                 }
                 return;
@@ -173,7 +180,7 @@ impl SpeechManager {
         }
         self.record(&text);
         self.idle.store(false, Ordering::SeqCst);
-        let own = self.language.lock().unwrap().clone();
+        let own = self.language.lock_ok().clone();
         let runs = match &own {
             Some(own) => super::lang::detect(&text, own)
                 .into_iter()
@@ -184,7 +191,7 @@ impl SpeechManager {
         // "Now" pushes to the front of the queue, so send its runs last first.
         let runs: Vec<_> = if prio == Priority::Now || prio == Priority::Next { runs.into_iter().rev().collect() } else { runs };
         for (text, lang) in runs {
-            let _ = self.tx.send(Msg::Speak { text, prio, tag, lang });
+            let _ = self.tx.send(Msg::Speak { text, prio, tag, lang, pitch: pitch.map(|p| p.min(100)) });
         }
     }
 
@@ -246,11 +253,11 @@ impl SpeechManager {
     // --- Speech history (Speechyaap addition: NVDA has no built-in history review)
 
     pub fn history_step(&self, back: bool) -> Option<String> {
-        let h = self.history.lock().unwrap();
+        let h = self.history.lock_ok();
         if h.is_empty() {
             return None;
         }
-        let mut pos = self.history_pos.lock().unwrap();
+        let mut pos = self.history_pos.lock_ok();
         let last = h.len() - 1;
         let p = match (*pos, back) {
             (None, _) => last,
@@ -262,19 +269,19 @@ impl SpeechManager {
     }
 
     pub fn last_spoken(&self) -> Option<String> {
-        self.history.lock().unwrap().back().cloned()
+        self.history.lock_ok().back().cloned()
     }
 
     /// Speak a history entry without adding it to history.
     pub fn speak_history_entry(&self, text: &str) {
         self.cancel();
         self.idle.store(false, Ordering::SeqCst);
-        let _ = self.tx.send(Msg::Speak { text: text.to_string(), prio: Priority::Now, tag: 0, lang: String::new() });
+        let _ = self.tx.send(Msg::Speak { text: text.to_string(), prio: Priority::Now, tag: 0, lang: String::new(), pitch: None });
     }
 
     pub fn shutdown(&self) {
         let _ = self.tx.send(Msg::Shutdown);
-        if let Some(h) = self.handle.lock().unwrap().take() {
+        if let Some(h) = self.handle.lock_ok().take() {
             let _ = h.join();
         }
     }
@@ -286,9 +293,19 @@ impl Drop for SpeechManager {
     }
 }
 
+type Utt = (String, usize, String, Option<u8>);
+
+/// Base pitch and whether the current utterance runs at a raised one.
+#[derive(Default)]
+struct PitchState {
+    base: Option<u8>,
+    raised: bool,
+}
+
 fn run(mut synth: Box<dyn Synth>, rx: mpsc::Receiver<Msg>, idle: Arc<AtomicBool>, tag: Arc<AtomicUsize>) {
-    let mut queue: VecDeque<(String, usize, String)> = VecDeque::new();
+    let mut queue: VecDeque<Utt> = VecDeque::new();
     let mut cur_lang = String::new();
+    let mut pit = PitchState::default();
     let mut speaking = false;
     let mut paused = false;
     // When the current utterance started and how long it may reasonably take.
@@ -302,7 +319,7 @@ fn run(mut synth: Box<dyn Synth>, rx: mpsc::Receiver<Msg>, idle: Arc<AtomicBool>
                 synth.cancel();
                 return;
             }
-            Ok(msg) => handle(msg, &mut synth, &mut queue, &mut speaking, &mut paused),
+            Ok(msg) => handle(msg, &mut synth, &mut queue, &mut speaking, &mut paused, &mut pit),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -313,7 +330,7 @@ fn run(mut synth: Box<dyn Synth>, rx: mpsc::Receiver<Msg>, idle: Arc<AtomicBool>
                 synth.cancel();
                 return;
             }
-            handle(m, &mut synth, &mut queue, &mut speaking, &mut paused);
+            handle(m, &mut synth, &mut queue, &mut speaking, &mut paused, &mut pit);
         }
         if paused {
             // Paused time does not count against the utterance.
@@ -330,8 +347,18 @@ fn run(mut synth: Box<dyn Synth>, rx: mpsc::Receiver<Msg>, idle: Arc<AtomicBool>
             synth.cancel();
             speaking = false;
         }
+        if !speaking && pit.raised {
+            if let Some(b) = pit.base {
+                synth.set_pitch(b);
+            }
+            pit.raised = false;
+        }
         if !speaking {
-            if let Some((text, t, lang)) = queue.pop_front() {
+            if let Some((text, t, lang, pitch)) = queue.pop_front() {
+                if let (Some(p), Some(_)) = (pitch, pit.base) {
+                    synth.set_pitch(p);
+                    pit.raised = true;
+                }
                 tag.store(t, Ordering::SeqCst);
                 if lang != cur_lang {
                     if !synth.set_language(&lang) && !lang.is_empty() {
@@ -349,23 +376,23 @@ fn run(mut synth: Box<dyn Synth>, rx: mpsc::Receiver<Msg>, idle: Arc<AtomicBool>
     }
 }
 
-fn handle(msg: Msg, synth: &mut Box<dyn Synth>, queue: &mut VecDeque<(String, usize, String)>, speaking: &mut bool, paused: &mut bool) {
+fn handle(msg: Msg, synth: &mut Box<dyn Synth>, queue: &mut VecDeque<Utt>, speaking: &mut bool, paused: &mut bool, pit: &mut PitchState) {
     match msg {
-        Msg::Speak { text, prio, tag, lang } if *paused => {
+        Msg::Speak { text, prio, tag, lang, pitch } if *paused => {
             // New speech resumes a paused voice (NVDA): otherwise everything
             // said after an accidental Shift tap would wait in silence.
             *paused = false;
             synth.pause(false);
-            handle(Msg::Speak { text, prio, tag, lang }, synth, queue, speaking, paused);
+            handle(Msg::Speak { text, prio, tag, lang, pitch }, synth, queue, speaking, paused, pit);
         }
-        Msg::Speak { text, prio, tag, lang } => match prio {
+        Msg::Speak { text, prio, tag, lang, pitch } => match prio {
             Priority::Now => {
                 synth.cancel();
                 *speaking = false;
-                queue.push_front((text, tag, lang));
+                queue.push_front((text, tag, lang, pitch));
             }
-            Priority::Next => queue.push_front((text, tag, lang)),
-            Priority::Normal => queue.push_back((text, tag, lang)),
+            Priority::Next => queue.push_front((text, tag, lang, pitch)),
+            Priority::Normal => queue.push_back((text, tag, lang, pitch)),
         },
         Msg::Cancel => {
             queue.clear();
@@ -382,7 +409,12 @@ fn handle(msg: Msg, synth: &mut Box<dyn Synth>, queue: &mut VecDeque<(String, us
             synth.pause(p);
         }
         Msg::Rate(v) => synth.set_rate(v),
-        Msg::Pitch(v) => synth.set_pitch(v),
+        Msg::Pitch(v) => {
+            pit.base = Some(v);
+            if !pit.raised {
+                synth.set_pitch(v);
+            }
+        }
         Msg::Volume(v) => synth.set_volume(v),
         Msg::Voice(v) => {
             synth.set_voice(&v);
@@ -412,17 +444,50 @@ mod tests {
             "slow"
         }
         fn speak(&mut self, t: &str) {
-            self.log.lock().unwrap().push(t.into());
+            self.log.lock_ok().push(t.into());
             self.until = Some(Instant::now() + Duration::from_millis(30));
         }
         fn cancel(&mut self) {
             if self.until.take().is_some() {
-                self.log.lock().unwrap().push("<cancel>".into());
+                self.log.lock_ok().push("<cancel>".into());
             }
         }
         fn is_speaking(&self) -> bool {
             self.until.is_some_and(|u| Instant::now() < u)
         }
+    }
+
+    struct PitchLog(Arc<Mutex<Vec<String>>>, Option<Instant>);
+    impl Synth for PitchLog {
+        fn name(&self) -> &str {
+            "pitchlog"
+        }
+        fn speak(&mut self, t: &str) {
+            self.0.lock_ok().push(t.into());
+            self.1 = Some(Instant::now() + Duration::from_millis(20));
+        }
+        fn cancel(&mut self) {
+            self.1 = None;
+        }
+        fn is_speaking(&self) -> bool {
+            self.1.is_some_and(|u| Instant::now() < u)
+        }
+        fn set_pitch(&mut self, p: u8) {
+            self.0.lock_ok().push(format!("pitch {p}"));
+        }
+    }
+
+    #[test]
+    fn per_utterance_pitch_is_restored() {
+        let log = Arc::new(Mutex::new(vec![]));
+        let m = SpeechManager::new(Box::new(PitchLog(log.clone(), None)));
+        m.set_pitch(50);
+        m.speak("plain", Priority::Normal);
+        m.speak_pitched("cap a", Priority::Normal, 0, false, Some(75));
+        m.speak("after", Priority::Normal);
+        assert!(m.wait_idle(Duration::from_secs(2)));
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(*log.lock_ok(), vec!["pitch 50", "plain", "pitch 75", "cap a", "pitch 50", "after"]);
     }
 
     #[test]
@@ -432,14 +497,14 @@ mod tests {
         m.speak("one", Priority::Normal);
         m.speak("two", Priority::Normal);
         assert!(m.wait_idle(Duration::from_secs(2)));
-        assert_eq!(*log.lock().unwrap(), vec!["one", "two"]);
-        log.lock().unwrap().clear();
+        assert_eq!(*log.lock_ok(), vec!["one", "two"]);
+        log.lock_ok().clear();
         m.speak("long", Priority::Normal);
         m.speak("queued", Priority::Normal);
         thread::sleep(Duration::from_millis(10));
         m.speak_interrupt("focus");
         assert!(m.wait_idle(Duration::from_secs(2)));
-        let l = log.lock().unwrap().clone();
+        let l = log.lock_ok().clone();
         assert_eq!(l.first().map(String::as_str), Some("long"));
         assert!(l.contains(&"<cancel>".to_string()));
         assert_eq!(l.last().map(String::as_str), Some("focus"));
@@ -511,7 +576,7 @@ mod tests {
             "langlog"
         }
         fn speak(&mut self, t: &str) {
-            self.log.lock().unwrap().push(format!("{}:{}", if self.lang.is_empty() { "own" } else { &self.lang }, t.trim()));
+            self.log.lock_ok().push(format!("{}:{}", if self.lang.is_empty() { "own" } else { &self.lang }, t.trim()));
         }
         fn cancel(&mut self) {}
         fn is_speaking(&self) -> bool {
@@ -534,15 +599,15 @@ mod tests {
         assert!(m.wait_idle(Duration::from_secs(2)));
         thread::sleep(Duration::from_millis(30));
         assert_eq!(
-            *log.lock().unwrap(),
+            *log.lock_ok(),
             vec!["own:Message from Ali:", "ur:آپ کیسے ہیں؟", "own:Reply button", "fr:Bonjour, je suis dans la maison avec les enfants", "own:Back in English"]
         );
         // Interruptions keep the runs in order.
-        log.lock().unwrap().clear();
+        log.lock_ok().clear();
         m.speak_interrupt("Hello میں ٹھیک ہوں");
         assert!(m.wait_idle(Duration::from_secs(2)));
         thread::sleep(Duration::from_millis(30));
-        assert_eq!(*log.lock().unwrap(), vec!["own:Hello", "ur:میں ٹھیک ہوں"]);
+        assert_eq!(*log.lock_ok(), vec!["own:Hello", "ur:میں ٹھیک ہوں"]);
     }
 
     #[test]
@@ -559,7 +624,7 @@ mod tests {
         m.speak_on_demand("nothing");
         assert!(m.wait_idle(Duration::from_secs(1)));
         thread::sleep(Duration::from_millis(30));
-        assert_eq!(*log.lock().unwrap(), vec!["a", "time"]);
+        assert_eq!(*log.lock_ok(), vec!["a", "time"]);
         assert_eq!(m.history_step(true).as_deref(), Some("time"));
         assert_eq!(m.history_step(true).as_deref(), Some("a"));
         assert_eq!(m.history_step(true).as_deref(), Some("a"));

@@ -1,6 +1,7 @@
 //! eSpeak NG via its command-line tool (the same engine NVDA bundles).
 //! Used as the universal fallback on every OS.
 
+use speechyaap_core::LockExt;
 use speechyaap_core::speech::{Synth, VoiceInfo};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -37,16 +38,16 @@ impl Synth for Espeak {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
-        *self.child.lock().unwrap() = child.ok();
+        *self.child.lock_ok() = child.ok();
     }
     fn cancel(&mut self) {
-        if let Some(mut c) = self.child.lock().unwrap().take() {
+        if let Some(mut c) = self.child.lock_ok().take() {
             let _ = c.kill();
             let _ = c.wait();
         }
     }
     fn is_speaking(&self) -> bool {
-        let mut guard = self.child.lock().unwrap();
+        let mut guard = self.child.lock_ok();
         let running = guard.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
         if !running {
             *guard = None;

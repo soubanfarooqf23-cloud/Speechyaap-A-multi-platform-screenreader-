@@ -167,10 +167,15 @@ const GLOBAL: &[(&str, Command)] = {
         ("speechyaap+shift+n", MoveMouseToNav),
         ("speechyaap+m", ToggleMouseTracking),
         ("speechyaap+control+escape", ScreenCurtain),
+        ("speechyaap+alt+escape", ScreenCurtainState),
         ("speechyaap+r", OcrNavigator),
         ("speechyaap+pageUp", BrailleScrollBack),
         ("speechyaap+pageDown", BrailleScrollForward),
         ("speechyaap+control+t", BrailleToggleTether),
+        ("speechyaap+shift+pageDown", BrailleNextLine),
+        ("speechyaap+shift+pageUp", BraillePrevLine),
+        ("speechyaap+alt+b", BrailleToFocus),
+        ("speechyaap+control+alt+b", BrailleCursor),
         ("speechyaap+g", AgentDescribe),
         ("speechyaap+control+g", AgentGoal),
         ("speechyaap+shift+g", AgentStop),
@@ -448,6 +453,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_command_with_a_handler_has_a_default_key() {
+        let km = KeyMap::defaults();
+        let g = |s: &str| s.parse::<Gesture>().unwrap();
+        for (k, c) in [
+            ("speechyaap+shift+pageDown", Command::BrailleNextLine),
+            ("speechyaap+shift+pageUp", Command::BraillePrevLine),
+            ("speechyaap+alt+b", Command::BrailleToFocus),
+            ("speechyaap+control+alt+b", Command::BrailleCursor),
+            ("speechyaap+alt+escape", Command::ScreenCurtainState),
+        ] {
+            assert_eq!(km.lookup(&g(k), false), Some(c), "{k}");
+        }
+    }
+
+    #[test]
     fn defaults_have_no_conflicts_and_cover_core_commands() {
         let km = KeyMap::defaults();
         let g = |s: &str| s.parse::<Gesture>().unwrap();
@@ -460,6 +480,44 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for (gs, _) in GLOBAL.iter().chain(AGENT) {
             assert!(seen.insert(g(gs)), "duplicate chord {gs} in defaults");
+        }
+    }
+
+    #[test]
+    fn no_two_default_bindings_share_a_chord() {
+        let tables: [(&str, &[(&str, Command)]); 9] = [
+            ("global", GLOBAL),
+            ("agent", AGENT),
+            ("browse", BROWSE),
+            ("files", FILES),
+            ("files_mac", FILES_MAC),
+            ("table", TABLE),
+            ("text", TEXT),
+            ("explore", EXPLORE),
+            ("magnifier", MAGNIFIER),
+        ];
+        // Parsed gestures, so "alt+shift+t" and "shift+alt+t" collide. Tables that share a layer
+        // (global+agent, files+files_mac) must be disjoint; the magnifier layer shadows the global one,
+        // so apart from the arrow keys it must not reuse a global chord.
+        fn layer(n: &str) -> &str {
+            match n {
+            "global" | "agent" | "magnifier" => "global",
+            "files" | "files_mac" => "files",
+            other => other,
+            }
+        }
+        let mut owner: HashMap<(&str, Gesture), (&str, &str)> = HashMap::new();
+        for (name, t) in tables {
+            for (gs, _) in t {
+                let g: Gesture = gs.parse().unwrap_or_else(|_| panic!("unparsable {gs} in {name}"));
+                if let Some((on, os)) = owner.insert((layer(name), g), (name, gs)) {
+                    // Magnifier panning deliberately shadows the review arrows while it is on.
+                    if (on == "magnifier" || name == "magnifier") && gs.ends_with("Arrow") {
+                        continue;
+                    }
+                    panic!("chord {gs} ({name}) collides with {os} ({on})");
+                }
+            }
         }
     }
 

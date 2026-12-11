@@ -374,23 +374,6 @@ pub fn choose_from_list(title: &str, items: &[String]) -> Option<usize> {
     s.trim().split('.').next()?.parse::<usize>().ok().map(|n| n - 1).filter(|i| *i < items.len())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn pmset() {
-        let s = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1234)\t85%; discharging; 4:12 remaining present: true\n";
-        let b = parse_pmset(s).unwrap();
-        assert_eq!(b.percent, Some(85));
-        assert!(!b.charging);
-        assert_eq!(b.minutes_left, Some(252));
-        let s = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t100%; charged; 0:00 remaining present: true\n";
-        let b = parse_pmset(s).unwrap();
-        assert!(b.on_ac && b.charging);
-        assert!(parse_pmset("Now drawing from 'AC Power'\n").is_none());
-    }
-}
-
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> super::ffi::CFArrayRef;
@@ -492,5 +475,22 @@ pub fn set_inverted(on: bool) -> Result<(), String> {
         Ok(())
     } else {
         Err("could not invert the display".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pmset() {
+        let s = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1234)\t85%; discharging; 4:12 remaining present: true\n";
+        let b = parse_pmset(s).unwrap();
+        assert_eq!(b.percent, Some(85));
+        assert!(!b.charging);
+        assert_eq!(b.minutes_left, Some(252));
+        let s = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t100%; charged; 0:00 remaining present: true\n";
+        let b = parse_pmset(s).unwrap();
+        assert!(b.on_ac && b.charging);
+        assert!(parse_pmset("Now drawing from 'AC Power'\n").is_none());
     }
 }

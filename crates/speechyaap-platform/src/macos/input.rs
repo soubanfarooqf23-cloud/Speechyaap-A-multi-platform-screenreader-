@@ -6,6 +6,7 @@
 //! (non-persistent, restored on exit) and treats F18 as the Speechyaap key,
 //! which gives the same "CapsLock + key" gestures as Windows and Linux.
 
+use speechyaap_core::LockExt;
 use super::ffi::*;
 use speechyaap_core::keys::{Key, KeyEvent, Mods};
 use speechyaap_core::router::{Decision, InputRouter};
@@ -203,12 +204,12 @@ pub fn remap_capslock() -> Result<(), String> {
     entries.retain(|(s, _)| *s != CAPS_SRC);
     entries.push((CAPS_SRC, F18_DST));
     set_mapping(&entries)?;
-    *SAVED_CAPS.lock().unwrap() = Some(saved);
+    *SAVED_CAPS.lock_ok() = Some(saved);
     Ok(())
 }
 
 pub fn restore_capslock() {
-    if let Some(saved) = SAVED_CAPS.lock().unwrap().take() {
+    if let Some(saved) = SAVED_CAPS.lock_ok().take() {
         let result = current_mapping().and_then(|mut entries| {
             if entries.contains(&(CAPS_SRC, F18_DST)) {
                 entries.retain(|entry| *entry != (CAPS_SRC, F18_DST));

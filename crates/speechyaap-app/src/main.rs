@@ -19,6 +19,7 @@ mod app;
 mod logger;
 mod selftest;
 
+use speechyaap_core::LockExt;
 use speechyaap_core::config::Config;
 use speechyaap_core::events::AppEvent;
 use speechyaap_core::keymap::KeyMap;
@@ -318,13 +319,13 @@ impl Synth for LoggingSynth {
     fn speak(&mut self, text: &str) {
         use std::io::Write;
         if std::env::var_os("SPEECHYAAP_LOG_TIMES").or_else(|| std::env::var_os("LUMEN_LOG_TIMES")).is_some() {
-            let _ = writeln!(self.file.lock().unwrap(), "[{}] {text}", chrono::Local::now().format("%H:%M:%S%.3f"));
+            let _ = writeln!(self.file.lock_ok(), "[{}] {text}", chrono::Local::now().format("%H:%M:%S%.3f"));
             return self.inner.speak(text);
         }
         if self.lang.is_empty() {
-            let _ = writeln!(self.file.lock().unwrap(), "{text}");
+            let _ = writeln!(self.file.lock_ok(), "{text}");
         } else {
-            let _ = writeln!(self.file.lock().unwrap(), "[{}] {text}", self.lang);
+            let _ = writeln!(self.file.lock_ok(), "[{}] {text}", self.lang);
         }
         self.inner.speak(text)
     }
@@ -506,7 +507,7 @@ fn worker(cfg: Config, cfg_path: std::path::PathBuf, cfg_err: Option<String>, ar
     let platform: Arc<dyn Platform> = Arc::from(speechyaap_platform::create(&cfg));
     {
         let p = platform.clone();
-        *speech.beep.lock().unwrap() = Some(Box::new(move || p.beep(880, 30)));
+        *speech.beep.lock_ok() = Some(Box::new(move || p.beep(880, 30)));
     }
 
     if let Some(e) = cfg_err {
@@ -617,7 +618,7 @@ fn install_signal_handler(tx: mpsc::Sender<AppEvent>) {
     extern "C" {
         fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
     }
-    *SIGNAL_TX.lock().unwrap() = Some(tx);
+    *SIGNAL_TX.lock_ok() = Some(tx);
     // Asked to quit: always gone within 2 seconds, even if the event loop
     // is stuck in a slow app, so a new Speechyaap never waits on this one.
     let _ = std::thread::Builder::new().name("quit-watchdog".into()).spawn(|| {
@@ -714,7 +715,7 @@ fn exit_with_parent(_tx: mpsc::Sender<AppEvent>, _pid_file: Option<std::path::Pa
 
 #[cfg(not(unix))]
 fn install_signal_handler(tx: mpsc::Sender<AppEvent>) {
-    *SIGNAL_TX.lock().unwrap() = Some(tx);
+    *SIGNAL_TX.lock_ok() = Some(tx);
 }
 
 pub fn keys_reference() -> String {
@@ -758,7 +759,7 @@ fn bench(cfg: &Config) {
         let t0 = Instant::now();
         let text = speak_object(&info, Reason::Focus, &opts);
         speech.speak_interrupt(text);
-        while log.lock().unwrap().len() <= i {
+        while log.lock_ok().len() <= i {
             std::hint::spin_loop();
         }
         lat.push(t0.elapsed());

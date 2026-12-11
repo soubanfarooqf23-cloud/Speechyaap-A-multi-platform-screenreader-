@@ -177,6 +177,21 @@ fn collapse_spaces(s: &str) -> String {
     out
 }
 
+static SAY_CAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether a capital letter is announced with "cap" (`speech.say_cap_before_capitals`).
+pub fn set_say_cap(on: bool) {
+    SAY_CAP.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn cap_prefix(word: impl std::fmt::Display) -> String {
+    if SAY_CAP.load(std::sync::atomic::Ordering::Relaxed) {
+        format!("cap {word}")
+    } else {
+        word.to_string()
+    }
+}
+
 /// Name for a single character, as spoken when moving by character.
 pub fn char_name(c: char) -> String {
     match c {
@@ -189,7 +204,7 @@ pub fn char_name(c: char) -> String {
                 return name.into();
             }
             if c.is_uppercase() {
-                return format!("cap {}", c.to_lowercase());
+                return cap_prefix(c.to_lowercase());
             }
             if c.is_control() {
                 return format!("control {}", c as u32);
@@ -210,7 +225,7 @@ pub fn phonetic(c: char) -> String {
     if lower.is_ascii_lowercase() {
         let p = NATO[(lower as u8 - b'a') as usize];
         if c.is_uppercase() {
-            format!("cap {p}")
+            cap_prefix(p)
         } else {
             p.to_string()
         }
@@ -231,6 +246,15 @@ pub fn spell_phonetic(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cap_prefix_can_be_turned_off() {
+        set_say_cap(false);
+        let (a, b) = (char_name('A'), phonetic('Z'));
+        set_say_cap(true);
+        assert_eq!((a.as_str(), b.as_str()), ("a", "zulu"));
+        assert_eq!(char_name('A'), "cap a");
+    }
 
     #[test]
     fn levels() {

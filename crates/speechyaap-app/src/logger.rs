@@ -1,5 +1,6 @@
 //! Tiny logger: stderr plus a rotating file (no extra dependencies).
 
+use speechyaap_core::LockExt;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -20,7 +21,7 @@ impl log::Log for Logger {
         }
         let line = format!("{} {:<5} {}: {}\n", chrono::Local::now().format("%H:%M:%S%.3f"), r.level(), r.target(), r.args());
         eprint!("{line}");
-        if let Some(f) = self.file.lock().unwrap().as_mut() {
+        if let Some(f) = self.file.lock_ok().as_mut() {
             let _ = f.write_all(line.as_bytes());
         }
     }
