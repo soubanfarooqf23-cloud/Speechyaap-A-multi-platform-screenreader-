@@ -549,6 +549,15 @@ fn worker(cfg: Config, cfg_path: std::path::PathBuf, cfg_err: Option<String>, ar
     // Graceful shutdown on Ctrl+C / SIGTERM restores CapsLock mapping and gamma.
     install_signal_handler(tx.clone());
     exit_with_parent(tx.clone(), Config::default_path().parent().map(|d| d.join("speechyaap.pid")));
+    // The event loop stuck for 20 s: restart (the supervisor restarts on code 1).
+    let wd_router = router.clone();
+    let _ = std::thread::Builder::new().name("loop-watchdog".into()).spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(1));
+        if wd_router.busy_longer_than(Duration::from_secs(20)) {
+            log::error!("event loop stalled for 20 s; exiting so the supervisor restarts it");
+            std::process::exit(1);
+        }
+    });
     if let Some(secs) = arg_value(args, "--exit-after").and_then(|s| s.parse::<u64>().ok()) {
         let t = tx.clone();
         std::thread::spawn(move || {

@@ -357,7 +357,9 @@ impl App {
             let next = [self.selection_check, self.edit_check, self.edge_check.map(|(t, ..)| t), self.menu_check, self.dead_check.as_ref().map(|(t, ..)| *t)].into_iter().flatten().min();
             let ev = if let Some(check) = next {
                 if check <= Instant::now() {
+                    self.router.begin_busy();
                     self.run_timers();
+                    self.router.end_busy();
                     continue;
                 }
                 match rx.recv_timeout(check.saturating_duration_since(Instant::now())) {
@@ -372,7 +374,9 @@ impl App {
                 }
             };
             let t0 = Instant::now();
+            self.router.begin_busy();
             self.handle(ev);
+            self.router.end_busy();
             let dt = t0.elapsed();
             if dt > Duration::from_millis(150) {
                 log::debug!("slow event handling: {dt:?}");

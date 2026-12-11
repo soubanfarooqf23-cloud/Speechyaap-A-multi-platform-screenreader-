@@ -5,7 +5,12 @@
 use evdev::{Device, EventType, InputEvent, KeyCode};
 use speechyaap_core::keys::{Key, KeyEvent, Mods};
 use speechyaap_core::router::{Decision, InputRouter};
-use std::sync::Arc;
+use speechyaap_core::LockExt;
+use std::collections::HashSet;
+use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub fn map_key(code: u16) -> Key {
     let letters = "qwertyuiop"; // 16..25
@@ -110,8 +115,112 @@ fn typed(key: Key, shift: bool) -> Option<char> {
     })
 }
 
-fn keyboards() -> Vec<(std::path::PathBuf, Device)> {
-    evdev::enumerate().filter(|(_, d)| d.supported_keys().is_some_and(|k| k.contains(KeyCode::KEY_A) && k.contains(KeyCode::KEY_SPACE))).collect()
+const VIRTUAL_NAME: &str = "Speechyaap virtual keyboard";
+
+type Active = Arc<Mutex<HashSet<PathBuf>>>;
+
+fn keyboards() -> Vec<(PathBuf, Device)> {
+    // Never capture our own re-emitting device.
+    evdev::enumerate()
+        .filter(|(_, d)| d.name() != Some(VIRTUAL_NAME) && d.supported_keys().is_some_and(|k| k.contains(KeyCode::KEY_A) && k.contains(KeyCode::KEY_SPACE)))
+        .collect()
+}
+
+/// Grab one keyboard and run its capture thread. The path stays in `active`
+/// until the thread has released the device.
+fn start_device(path: PathBuf, mut dev: Device, router: Arc<InputRouter>, active: Active) -> Result<(), String> {
+    let grabbed = dev.grab().is_ok();
+    let mut vdev = if grabbed {
+        let keys = dev.supported_keys().map(|k| k.iter().collect::<evdev::AttributeSet<KeyCode>>());
+        keys.and_then(|k| evdev::uinput::VirtualDevice::builder().ok()?.name(VIRTUAL_NAME).with_keys(&k).ok()?.build().ok())
+    } else {
+        None
+    };
+    if grabbed && vdev.is_none() {
+        // Cannot re-emit: release the grab rather than eat the user's typing.
+        let _ = dev.ungrab();
+    }
+    if vdev.is_none() {
+        log::warn!("{}: listen-only (no uinput); Speechyaap chords will also reach applications", path.display());
+    }
+    active.lock_ok().insert(path.clone());
+    let (p2, a2) = (path.clone(), active.clone());
+    let spawned = std::thread::Builder::new().name("evdev".into()).spawn(move || {
+        capture(dev, &mut vdev, &router);
+        // The device (grab) and virtual keyboard are released before the path frees up.
+        drop(vdev);
+        a2.lock_ok().remove(&p2);
+    });
+    if let Err(e) = spawned {
+        active.lock_ok().remove(&path);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+/// Does the kernel report this key as held?
+fn key_is_down(state: &evdev::AttributeSet<KeyCode>, key: Key) -> bool {
+    let mut codes = (1u16..200).filter(|c| map_key(*c) == key).peekable();
+    codes.peek().is_none() || codes.any(|c| state.contains(KeyCode::new(c)))
+}
+
+/// Reads one device until it fails; `dev` is dropped (ungrabbed) on return.
+fn capture(mut dev: Device, vdev: &mut Option<evdev::uinput::VirtualDevice>, router: &Arc<InputRouter>) {
+    let mut mods = Mods::NONE;
+    loop {
+        let events = match dev.fetch_events() {
+            Ok(e) => e,
+            Err(e) => {
+                log::warn!("keyboard read failed ({e}); releasing it");
+                return;
+            }
+        };
+        let batch: Vec<InputEvent> = events.collect();
+        // A missed key-up (device reset) must not leave the Speechyaap key held.
+        if router.has_held_keys() {
+            if let Ok(state) = dev.get_key_state() {
+                router.reconcile_held(|k| key_is_down(&state, k));
+            }
+        }
+        let mut out: Vec<InputEvent> = vec![];
+        for ev in batch {
+            if ev.event_type() != EventType::KEY {
+                out.push(ev);
+                continue;
+            }
+            let key = map_key(ev.code());
+            let (down, repeat) = (ev.value() != 0, ev.value() == 2);
+            let flag = match key {
+                Key::Shift => Mods::SHIFT,
+                Key::Control => Mods::CTRL,
+                Key::Alt => Mods::ALT,
+                Key::Meta => Mods::META,
+                _ => Mods::NONE,
+            };
+            let before = mods;
+            if flag != Mods::NONE {
+                mods = if down { mods.with(flag) } else { mods.without(flag) };
+            }
+            let text = if down { typed(key, before.has(Mods::SHIFT)) } else { None };
+            let d = std::panic::catch_unwind(AssertUnwindSafe(|| router.handle(KeyEvent { key, down, mods: before, text, repeat }))).unwrap_or(Decision::Pass);
+            match d {
+                Decision::Pass => out.push(ev),
+                Decision::Swallow => {}
+                Decision::SwallowAndToggleCapsLock => {
+                    out.push(InputEvent::new(EventType::KEY.0, 58, 1));
+                    out.push(InputEvent::new(EventType::KEY.0, 58, 0));
+                }
+            }
+        }
+        if let Some(v) = vdev.as_mut() {
+            if !out.is_empty() {
+                if let Err(e) = v.emit(&out) {
+                    log::error!("virtual keyboard output failed: {e}; releasing physical keyboard");
+                    return;
+                }
+            }
+        }
+    }
 }
 
 pub fn spawn(router: Arc<InputRouter>) -> Result<(), String> {
@@ -119,72 +228,26 @@ pub fn spawn(router: Arc<InputRouter>) -> Result<(), String> {
     if kbs.is_empty() {
         return Err("no readable keyboard devices; add your user to the 'input' group".into());
     }
-    for (path, mut dev) in kbs {
-        let router = router.clone();
-        let grabbed = dev.grab().is_ok();
-        let mut vdev = if grabbed {
-            let keys = dev.supported_keys().map(|k| k.iter().collect::<evdev::AttributeSet<KeyCode>>());
-            keys.and_then(|k| evdev::uinput::VirtualDevice::builder().ok()?.name("Speechyaap virtual keyboard").with_keys(&k).ok()?.build().ok())
-        } else {
-            None
-        };
-        if grabbed && vdev.is_none() {
-            // Cannot re-emit: release the grab rather than eat the user's typing.
-            let _ = dev.ungrab();
-        }
-        let swallow = vdev.is_some();
-        if !swallow {
-            log::warn!("{}: listen-only (no uinput); Speechyaap chords will also reach applications", path.display());
-        }
-        std::thread::Builder::new()
-            .name("evdev".into())
-            .spawn(move || {
-                let mut mods = Mods::NONE;
-                loop {
-                    let Ok(events) = dev.fetch_events() else { return };
-                    let batch: Vec<InputEvent> = events.collect();
-                    let mut out: Vec<InputEvent> = vec![];
-                    for ev in batch {
-                        if ev.event_type() != EventType::KEY {
-                            out.push(ev);
-                            continue;
-                        }
-                        let key = map_key(ev.code());
-                        let (down, repeat) = (ev.value() != 0, ev.value() == 2);
-                        let flag = match key {
-                            Key::Shift => Mods::SHIFT,
-                            Key::Control => Mods::CTRL,
-                            Key::Alt => Mods::ALT,
-                            Key::Meta => Mods::META,
-                            _ => Mods::NONE,
-                        };
-                        let before = mods;
-                        if flag != Mods::NONE {
-                            mods = if down { mods.with(flag) } else { mods.without(flag) };
-                        }
-                        let text = if down { typed(key, before.has(Mods::SHIFT)) } else { None };
-                        let d = router.handle(KeyEvent { key, down, mods: before, text, repeat });
-                        match d {
-                            Decision::Pass => out.push(ev),
-                            Decision::Swallow => {}
-                            Decision::SwallowAndToggleCapsLock => {
-                                out.push(InputEvent::new(EventType::KEY.0, 58, 1));
-                                out.push(InputEvent::new(EventType::KEY.0, 58, 0));
-                            }
-                        }
-                    }
-                    if let Some(v) = vdev.as_mut() {
-                        if !out.is_empty() {
-                            if let Err(e) = v.emit(&out) {
-                                log::error!("virtual keyboard output failed: {e}; releasing physical keyboard");
-                                return;
-                            }
-                        }
-                    }
-                }
-            })
-            .map_err(|e| e.to_string())?;
+    let active: Active = Arc::new(Mutex::new(HashSet::new()));
+    for (path, dev) in kbs {
+        start_device(path, dev, router.clone(), active.clone())?;
     }
+    // Keyboards that reappear (unplug, resume, device reset) are captured again.
+    std::thread::Builder::new()
+        .name("evdev-hotplug".into())
+        .spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(2));
+            for (path, dev) in keyboards() {
+                if active.lock_ok().contains(&path) {
+                    continue;
+                }
+                log::info!("keyboard appeared: {}", path.display());
+                if let Err(e) = start_device(path, dev, router.clone(), active.clone()) {
+                    log::warn!("keyboard capture failed: {e}");
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
