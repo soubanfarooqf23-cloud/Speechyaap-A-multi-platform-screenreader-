@@ -1289,6 +1289,10 @@ impl App {
     }
 
     fn load_review_from(&mut self, node: &Node, info: &NodeInfo) {
+        if is_secret(info) {
+            self.review.load(node.key(), String::new(), 0);
+            return;
+        }
         let (text, caret) = match node.text() {
             Some(t) => (t.text, t.caret),
             None => (info.display_text().to_string(), 0),
@@ -1432,6 +1436,11 @@ impl App {
             return;
         }
         let info = node.info();
+        if is_secret(&info) {
+            self.focus_text = node.text();
+            self.focus_info = info;
+            return;
+        }
         if info.role.is_editable_text() {
             let new = node.text();
             if let (Some(old), Some(new)) = (self.focus_text.clone(), &new) {
@@ -1459,6 +1468,10 @@ impl App {
         if let Some(o) = &old {
             // Some apps report a deletion only as a caret move.
             self.echo_deletion(o, &new);
+        }
+        // Protected field: stay silent, keep the review cursor and braille off its text.
+        if is_secret(&node.info()) {
+            return;
         }
         let Some((g, t)) = self.last_key else { return };
         if t.elapsed() > Duration::from_millis(800) {
@@ -1783,6 +1796,9 @@ impl App {
                 None => self.answer("no focus"),
             },
             CurrentLine => {
+                if self.focus.as_ref().is_some_and(|f| is_secret(&f.info())) {
+                    return self.answer("protected");
+                }
                 let Some(t) = self.focus.as_ref().and_then(|f| f.text()) else {
                     return self.answer("not in a text field");
                 };
@@ -1806,6 +1822,9 @@ impl App {
                 self.answer(t);
             }
             CurrentSelection => {
+                if self.focus.as_ref().is_some_and(|f| is_secret(&f.info())) {
+                    return self.answer("protected");
+                }
                 let sel = self.focus.as_ref().and_then(|f| f.text()).map(|t| TextView::new(&t.text).slice(t.selection.0, t.selection.1)).unwrap_or_default();
                 if sel.is_empty() {
                     self.answer("no selection");
@@ -1863,7 +1882,18 @@ impl App {
                 self.answer(format!("{app}, on {}", self.platform.name()));
             }
             DevInfo => {
-                let info = self.navigator.as_ref().map(|n| n.dev_info()).unwrap_or_else(|| "no navigator object".into());
+                let info = self
+                    .navigator
+                    .as_ref()
+                    .map(|n| {
+                        let i = n.info();
+                        if is_secret(&i) {
+                            format!("protected field (contents redacted)\nrole: {:?}\nname: {}\nlength: {}", i.role, i.name, i.value.chars().count())
+                        } else {
+                            n.dev_info()
+                        }
+                    })
+                    .unwrap_or_else(|| "no navigator object".into());
                 log::info!("developer info:\n{info}");
                 self.platform.set_clipboard_text(&info);
                 self.answer("developer info for navigator object copied to clipboard and logged");
@@ -2518,6 +2548,9 @@ impl App {
                 return;
             }
         }
+        if self.focus.as_ref().is_some_and(|f| is_secret(&f.info())) {
+            return self.answer("protected");
+        }
         let Some(t) = self.focus.as_ref().and_then(|f| f.text()) else {
             // Not a text field: read the window.
             return self.run_command(Command::ReadForeground, 0);
@@ -3157,6 +3190,12 @@ fn control_needs_keys(info: &NodeInfo, on_focus: bool) -> bool {
         || (matches!(info.role, List | ListItem | Row | Cell | RowHeader | ColumnHeader)
             && (on_focus || info.states.contains(States::FOCUSABLE)))
         || (on_focus && matches!(info.role, RadioButton | Tab | MenuItem | RadioMenuItem | CheckMenuItem | Toolbar))
+}
+
+/// Password and other protected fields: their contents must never be spoken,
+/// brailled, logged or loaded into the review cursor.
+pub(crate) fn is_secret(i: &NodeInfo) -> bool {
+    i.role == Role::PasswordEdit || i.states.contains(States::PROTECTED)
 }
 
 fn is_text_field(i: &NodeInfo) -> bool {

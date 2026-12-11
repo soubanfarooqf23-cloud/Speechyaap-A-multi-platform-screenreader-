@@ -333,6 +333,28 @@ pub fn run(audible: Option<Box<dyn Synth>>) -> Report {
     edit.set_caret(19, (19, 19));
     let s = step(&mut app, AppEvent::CaretMoved(edit.clone()));
     expect("option+right to a word end reads the word passed", s, &|t| t == "Bread");
+
+    // Protected fields never leak their contents through caret or review paths.
+    let secret = form.add(node(Role::PasswordEdit, "Password"));
+    secret.info.lock().unwrap().states = States::PROTECTED | States::FOCUSED;
+    secret.set_text("hunter2", 0);
+    *platform.focus.lock().unwrap() = Some(secret.clone());
+    let mut spoken = step(&mut app, AppEvent::Focus(secret.clone()));
+    for (k, caret, sel) in [("rightArrow", 1, (1, 1)), ("leftArrow", 0, (0, 0)), ("shift+rightArrow", 1, (0, 1)), ("alt+rightArrow", 7, (7, 7)), ("downArrow", 7, (7, 7))] {
+        step(&mut app, AppEvent::KeyPassed(g(k)));
+        secret.set_caret(caret, sel);
+        spoken.extend(step(&mut app, AppEvent::CaretMoved(secret.clone())));
+    }
+    spoken.extend(step(&mut app, AppEvent::ValueChanged(secret.clone())));
+    spoken.extend(step(&mut app, cmd(C::CurrentLine, 0)));
+    spoken.extend(step(&mut app, cmd(C::CurrentSelection, 0)));
+    spoken.extend(step(&mut app, cmd(C::DevInfo, 0)));
+    let clip = std::mem::replace(&mut *platform.clipboard.lock().unwrap(), "copied text".into());
+    let all = format!("{} {clip}", spoken.join(" ")).to_lowercase();
+    let leaked = all.contains("hunter2") || ["h", "u", "n", "t", "e", "r", "2"].iter().any(|c| spoken.iter().any(|u| u.to_lowercase() == *c || u.to_lowercase() == format!("{c} selected")));
+    expect("password field: caret, selection, review and dev info never reveal the contents", vec![(!leaked).to_string()], &|t| t == "true");
+    *platform.focus.lock().unwrap() = Some(edit.clone());
+    step(&mut app, AppEvent::Focus(edit.clone()));
     edit.set_caret(21, (21, 21));
     step(&mut app, AppEvent::CaretMoved(edit.clone()));
 

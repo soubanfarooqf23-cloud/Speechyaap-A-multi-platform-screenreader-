@@ -263,6 +263,11 @@ impl Accessible for AtspiNode {
                 }
             }
         }
+        if info.role == Role::PasswordEdit {
+            // AT-SPI has no protected state; the password-text role is the signal.
+            info.states.insert(States::PROTECTED);
+            info.value = speechyaap_core::model::mask_secret(&info.value);
+        }
         if ifaces.iter().any(|i| i == "org.a11y.atspi.Component") {
             if let Some((x, y, w, h)) = self.call::<_, (i32, i32, i32, i32)>("org.a11y.atspi.Component", "GetExtents", &(0u32,)) {
                 info.bounds = Some(Rect { x: x as f64, y: y as f64, w: w as f64, h: h as f64 });
@@ -304,7 +309,10 @@ impl Accessible for AtspiNode {
     fn text(&self) -> Option<TextSnapshot> {
         const T: &str = "org.a11y.atspi.Text";
         let n = self.prop_i32(T, "CharacterCount")?;
-        let text: String = self.call(T, "GetText", &(0i32, n.min(500_000)))?;
+        let mut text: String = self.call(T, "GetText", &(0i32, n.min(500_000)))?;
+        if self.call::<_, u32>(ACC, "GetRole", &()) == Some(40) {
+            text = speechyaap_core::model::mask_secret(&text);
+        }
         let caret = self.prop_i32(T, "CaretOffset").unwrap_or(0).max(0) as usize;
         let sel = self.call::<_, (i32, i32)>(T, "GetSelection", &(0i32,)).map(|(a, b)| (a.max(0) as usize, b.max(0) as usize)).unwrap_or((caret, caret));
         Some(TextSnapshot { text, caret, selection: sel })
@@ -317,6 +325,9 @@ impl Accessible for AtspiNode {
         }
         let n = self.prop_i32(T, "CharacterCount")?;
         if n <= 0 {
+            return None;
+        }
+        if self.call::<_, u32>(ACC, "GetRole", &()) == Some(40) {
             return None;
         }
         let t: String = self.call(T, "GetText", &(0i32, n.min(200_000)))?;

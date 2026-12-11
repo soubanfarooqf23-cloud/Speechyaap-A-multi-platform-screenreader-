@@ -380,6 +380,10 @@ impl Accessible for UiaNode {
             s.insert(States::EDITABLE);
         }
         info.states = s;
+        if info.role == Role::PasswordEdit {
+            info.states.insert(States::PROTECTED);
+            info.value = speechyaap_core::model::mask_secret(&info.value);
+        }
         if let (Some(p), Some(n)) = (v_i32(&get(UIA_PositionInSetPropertyId)), v_i32(&get(UIA_SizeOfSetPropertyId))) {
             if p > 0 && n > 0 {
                 info.position = Some((p as u32, n as u32));
@@ -471,6 +475,8 @@ impl Accessible for UiaNode {
 
     fn text(&self) -> Option<TextSnapshot> {
         ensure_com();
+        let secret = unsafe { self.el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false) };
+        let mask = |t: String| if secret { speechyaap_core::model::mask_secret(&t) } else { t };
         unsafe {
             if let Ok(tp) = self.el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
                 let doc = tp.DocumentRange().ok()?;
@@ -489,12 +495,12 @@ impl Accessible for UiaNode {
                         }
                     }
                 }
-                return Some(TextSnapshot { text, caret, selection: sel });
+                return Some(TextSnapshot { text: mask(text), caret, selection: sel });
             }
             if let Ok(vp) = self.el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
                 let text = vp.CurrentValue().ok()?.to_string();
                 let n = text.chars().count();
-                return Some(TextSnapshot { text, caret: n, selection: (n, n) });
+                return Some(TextSnapshot { text: mask(text), caret: n, selection: (n, n) });
             }
         }
         None
