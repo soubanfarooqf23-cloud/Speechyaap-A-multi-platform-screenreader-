@@ -284,11 +284,12 @@ impl App {
     fn say(&mut self, text: impl Into<String>) {
         let t = self.cfg.apply_dictionary(&text.into());
         self.viewer(&t);
+        self.latency_note();
         self.speech.speak(t, Priority::Normal);
     }
     fn latency_note(&mut self) {
         if let Some(t) = self.key_at.take() {
-            if std::env::var_os("SPEECHYAAP_LATENCY").or_else(|| std::env::var_os("LUMEN_LATENCY")).is_some() {
+            if latency_logging() {
                 log::info!("latency: key to speech {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
             }
         }
@@ -373,12 +374,15 @@ impl App {
                     Err(_) => return 0,
                 }
             };
+            let kind = latency_logging().then(|| event_kind(&ev));
             let t0 = Instant::now();
             self.router.begin_busy();
             self.handle(ev);
             self.router.end_busy();
             let dt = t0.elapsed();
-            if dt > Duration::from_millis(150) {
+            if let Some(kind) = kind {
+                log::info!("latency: {kind} handled in {:.1} ms", dt.as_secs_f64() * 1000.0);
+            } else if dt > Duration::from_millis(150) {
                 log::debug!("slow event handling: {dt:?}");
             }
             if let Some(code) = self.exit_code {
@@ -3194,6 +3198,22 @@ fn control_needs_keys(info: &NodeInfo, on_focus: bool) -> bool {
         || (matches!(info.role, List | ListItem | Row | Cell | RowHeader | ColumnHeader)
             && (on_focus || info.states.contains(States::FOCUSABLE)))
         || (on_focus && matches!(info.role, RadioButton | Tab | MenuItem | RadioMenuItem | CheckMenuItem | Toolbar))
+}
+
+/// `SPEECHYAAP_LATENCY` set: log key-to-speech and per-event handling times.
+fn latency_logging() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SPEECHYAAP_LATENCY").or_else(|| std::env::var_os("LUMEN_LATENCY")).is_some())
+}
+
+fn event_kind(ev: &AppEvent) -> &'static str {
+    match ev {
+        AppEvent::Focus(_) => "focus",
+        AppEvent::Command { .. } => "command",
+        AppEvent::Foreground { .. } => "foreground",
+        AppEvent::KeyActivity => "key",
+        _ => "other",
+    }
 }
 
 /// Password and other protected fields: their contents must never be spoken,
