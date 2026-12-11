@@ -37,6 +37,11 @@ pub fn package_for(lang: &str) -> Option<&'static str> {
 }
 
 /// Where downloaded voices live (next to speechyaap.toml).
+/// The natural voice for `lang` is already on disk.
+pub fn is_installed(lang: &str) -> bool {
+    package_for(lang).is_some_and(|pkg| user_voice_dir().join(pkg).join("tokens.txt").is_file())
+}
+
 pub fn user_voice_dir() -> PathBuf {
     speechyaap_core::config::Config::default_path().parent().map(Path::to_path_buf).unwrap_or_default().join("voices")
 }

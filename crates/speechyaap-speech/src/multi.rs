@@ -65,7 +65,9 @@ impl MultiSynth {
     }
 
     fn start_download(&self, lang: &str) {
-        if !self.auto_download || crate::voices::package_for(lang).is_none() {
+        // Already installed but not usable (no neural engine here): a "download"
+        // would finish at once and make set_language rebuild the voice every time.
+        if !self.auto_download || crate::voices::package_for(lang).is_none() || crate::voices::is_installed(lang) {
             return;
         }
         if !self.downloading.lock_ok().insert(lang.to_string()) {
