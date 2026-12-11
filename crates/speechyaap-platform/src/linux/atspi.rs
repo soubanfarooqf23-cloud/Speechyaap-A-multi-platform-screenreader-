@@ -14,7 +14,11 @@ const ACTION: &str = "org.a11y.atspi.Action";
 const PROPS: &str = "org.freedesktop.DBus.Properties";
 
 pub fn connect() -> Result<Connection, String> {
-    let session = Connection::session().map_err(|e| format!("no D-Bus session: {e}"))?;
+    let session = zbus::blocking::connection::Builder::session()
+        .map_err(|e| format!("no D-Bus session: {e}"))?
+        .method_timeout(Duration::from_secs(2))
+        .build()
+        .map_err(|e| format!("no D-Bus session: {e}"))?;
     let addr: String = session
         .call_method(Some("org.a11y.Bus"), "/org/a11y/bus", Some("org.a11y.Bus"), "GetAddress", &())
         .map_err(|e| format!("accessibility bus not running: {e}"))?
