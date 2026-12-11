@@ -156,6 +156,42 @@ fn banner_text(window: &Node) -> String {
 
 struct Observed {
     _observer: CF,
+    rl: CFRunLoopRef,
+    src: CFRunLoopSourceRef,
+}
+
+impl Drop for Observed {
+    fn drop(&mut self) {
+        // Dropped on the ax-events thread, which added the source to its own
+        // run loop; the observer (dropped after this) owns the source.
+        unsafe { CFRunLoopRemoveSource(self.rl, self.src, kCFRunLoopDefaultMode) };
+    }
+}
+
+const MAX_OBSERVE_TRIES: u32 = 5;
+const OBSERVE_RETRY: Duration = Duration::from_secs(2);
+
+/// Observe `pid` unless already observed; a failed attempt (app not ready) is
+/// retried on later polls, at most every 2 s and 5 times.
+fn ensure_observed(observed: &mut HashMap<i32, Observed>, tries: &mut HashMap<i32, (u32, Instant)>, pid: i32) {
+    if observed.contains_key(&pid) {
+        return;
+    }
+    if let Some((n, at)) = tries.get(&pid) {
+        if *n >= MAX_OBSERVE_TRIES || at.elapsed() < OBSERVE_RETRY {
+            return;
+        }
+    }
+    match observe_app(pid) {
+        Some(o) => {
+            observed.insert(pid, o);
+            tries.remove(&pid);
+        }
+        None => {
+            let n = tries.get(&pid).map_or(0, |t| t.0) + 1;
+            tries.insert(pid, (n, Instant::now()));
+        }
+    }
 }
 
 pub struct EventThread {
@@ -207,13 +243,22 @@ fn observe_app(pid: i32) -> Option<Observed> {
         if CHROMIUM_APPS.contains(&title.as_str()) || is_chromium_based(pid) {
             app.set_bool("AXEnhancedUserInterface", true);
         }
+        let mut ok = 0;
         for n in APP_NOTIFICATIONS {
             let s = cfstr(n);
-            AXObserverAddNotification(obs, app.el.0, s.0, std::ptr::null_mut());
+            let e = AXObserverAddNotification(obs, app.el.0, s.0, std::ptr::null_mut());
+            if e == kAXErrorSuccess || e == kAXErrorNotificationAlreadyRegistered {
+                ok += 1;
+            }
+        }
+        if ok == 0 {
+            // `observer` releases on drop; the caller retries later.
+            return None;
         }
         let src = AXObserverGetRunLoopSource(obs);
-        CFRunLoopAddSource(CFRunLoopGetCurrent(), src, kCFRunLoopDefaultMode);
-        Some(Observed { _observer: observer })
+        let rl = CFRunLoopGetCurrent();
+        CFRunLoopAddSource(rl, src, kCFRunLoopDefaultMode);
+        Some(Observed { _observer: observer, rl, src })
     }
 }
 
@@ -232,6 +277,7 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
         // (NVDA needs a watchdog thread for this).
         unsafe { AXUIElementSetMessagingTimeout(system_wide().el.0, 0.4) };
         let mut observed: HashMap<i32, Observed> = HashMap::new();
+        let mut tries: HashMap<i32, (u32, Instant)> = HashMap::new();
         let mut notify_checked = Instant::now() - Duration::from_secs(60);
         let mut banner_poll = Instant::now();
         let mut banners_seen: Option<Vec<String>> = None;
@@ -248,11 +294,7 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
                 ACTIVE_PID.with(|active| active.set(pid));
                 last_focus = None;
                 if let Some(pid) = pid {
-                    if let std::collections::hash_map::Entry::Vacant(e) = observed.entry(pid) {
-                        if let Some(o) = observe_app(pid) {
-                            e.insert(o);
-                        }
-                    }
+                    ensure_observed(&mut observed, &mut tries, pid);
                     let app = application(pid);
                     let win = app.get_element("AXFocusedWindow").map(|w| Arc::new(w) as Node);
                     let _ = sink.send(AppEvent::Foreground { window: win, app: app.get_string("AXTitle") });
@@ -264,6 +306,7 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
                 // Drop observers for apps that have quit (keeps memory flat).
                 if observed.len() > 32 {
                     observed.retain(|p, _| Some(*p) == current_pid || unsafe { libc_kill0(*p) });
+                    tries.retain(|p, _| unsafe { libc_kill0(*p) });
                 }
             }
             // Notification banners come from their own process: watch it
@@ -274,11 +317,7 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
                     .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next().and_then(|l| l.trim().parse::<i32>().ok()));
                 if let Some(pid) = pid {
                     NOTIFY_PID.with(|p| p.set(Some(pid)));
-                    if let std::collections::hash_map::Entry::Vacant(e) = observed.entry(pid) {
-                        if let Some(o) = observe_app(pid) {
-                            e.insert(o);
-                        }
-                    }
+                    ensure_observed(&mut observed, &mut tries, pid);
                 }
             }
             // Banners do not always announce their window: look for new
@@ -310,15 +349,14 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
                 let focus = current_pid
                     .and_then(|pid| application(pid).get_element("AXFocusedUIElement"))
                     .or_else(|| system_wide().get_element("AXFocusedUIElement"));
+                if let Some(pid) = current_pid {
+                    ensure_observed(&mut observed, &mut tries, pid);
+                }
                 if let Some(f) = focus {
                     let owner = f.pid();
                     GUEST_PID.with(|g| g.set((Some(owner) != current_pid).then_some(owner)));
                     if Some(owner) != current_pid && owner > 0 {
-                        if let std::collections::hash_map::Entry::Vacant(e) = observed.entry(owner) {
-                            if let Some(o) = observe_app(owner) {
-                                e.insert(o);
-                            }
-                        }
+                        ensure_observed(&mut observed, &mut tries, owner);
                     }
                     let key = speechyaap_core::model::Accessible::key(&f);
                     if last_focus != Some(key) {

@@ -283,7 +283,12 @@ impl Config {
         match std::fs::read_to_string(path) {
             Ok(s) => match toml::from_str::<Config>(&s) {
                 Ok(c) => (c.sanitized(), None),
-                Err(e) => (Config::default(), Some(format!("configuration error, using defaults: {e}"))),
+                Err(e) => {
+                    // Keep the broken file: the next save would overwrite it.
+                    let kept = std::fs::write(sibling(path, "bad"), &s).is_ok();
+                    let note = if kept { " Old file kept as config.toml.bad." } else { "" };
+                    (Config::default(), Some(format!("configuration error, using defaults.{note} {e}")))
+                }
             },
             Err(_) => (Config::default(), None),
         }
@@ -295,7 +300,18 @@ impl Config {
         }
         let s = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
         let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, s)?;
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(s.as_bytes())?;
+            f.sync_all()?;
+        }
+        // Keep the last good config as a backup.
+        if let Ok(old) = std::fs::read_to_string(path) {
+            if toml::from_str::<Config>(&old).is_ok() {
+                let _ = std::fs::write(sibling(path, "bak"), old);
+            }
+        }
         std::fs::rename(tmp, path)
     }
 
@@ -337,6 +353,14 @@ impl Config {
     }
 }
 
+/// `speechyaap.toml` -> `speechyaap.toml.<ext>`.
+fn sibling(path: &Path, ext: &str) -> PathBuf {
+    let mut n = path.as_os_str().to_owned();
+    n.push(".");
+    n.push(ext);
+    PathBuf::from(n)
+}
+
 /// Replace whole-word, case-insensitive occurrences of `word` in `text`.
 fn replace_words(text: &str, word: &str, with: &str) -> String {
     let lower: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
@@ -364,6 +388,38 @@ fn replace_words(text: &str, word: &str, with: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tmpdir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("speechyaap-cfg-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn corrupt_load_keeps_bad_copy() {
+        let d = tmpdir("bad");
+        let p = d.join("speechyaap.toml");
+        std::fs::write(&p, "speech = [oops").unwrap();
+        let (_, err) = Config::load(&p);
+        assert!(err.unwrap().contains("config.toml.bad"));
+        assert_eq!(std::fs::read(d.join("speechyaap.toml.bad")).unwrap(), b"speech = [oops");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn save_keeps_backup_of_good_config() {
+        let d = tmpdir("bak");
+        let p = d.join("speechyaap.toml");
+        Config::default().save(&p).unwrap();
+        let first = std::fs::read(&p).unwrap();
+        let mut c = Config::default();
+        c.speech.rate = 7;
+        c.save(&p).unwrap();
+        assert_eq!(std::fs::read(d.join("speechyaap.toml.bak")).unwrap(), first);
+        assert_ne!(std::fs::read(&p).unwrap(), first);
+        std::fs::remove_dir_all(d).unwrap();
+    }
 
     #[test]
     fn upgrades_keep_existing_profile_data() {

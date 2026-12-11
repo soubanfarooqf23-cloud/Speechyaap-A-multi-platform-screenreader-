@@ -23,6 +23,7 @@ pub type CGEventTapProxy = *mut c_void;
 pub type Boolean = u8;
 
 pub const kAXErrorSuccess: AXError = 0;
+pub const kAXErrorNotificationAlreadyRegistered: AXError = -25209;
 pub const kCFStringEncodingUTF8: u32 = 0x0800_0100;
 pub const kCFNumberSInt64Type: i32 = 4;
 pub const kCFNumberFloat64Type: i32 = 6;
