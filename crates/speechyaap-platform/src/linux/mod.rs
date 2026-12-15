@@ -332,7 +332,9 @@ pub fn parse_tesseract_tsv(tsv: &str, origin: Rect, img_w: u32, img_h: u32) -> V
     use std::collections::BTreeMap;
     let sx = origin.w / img_w.max(1) as f64;
     let sy = origin.h / img_h.max(1) as f64;
-    let mut lines: BTreeMap<(i64, i64, i64), (Vec<String>, [f64; 4])> = BTreeMap::new();
+    // The words of one line and its box (left, top, right, bottom).
+    type Line = (Vec<String>, [f64; 4]);
+    let mut lines: BTreeMap<(i64, i64, i64), Line> = BTreeMap::new();
     for row in tsv.lines().skip(1) {
         let c: Vec<&str> = row.split('\t').collect();
         if c.len() < 12 || c[0] != "5" {

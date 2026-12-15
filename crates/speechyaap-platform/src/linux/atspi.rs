@@ -75,7 +75,7 @@ impl AtspiNode {
         self.prop(iface, name).and_then(|v| i32::try_from(v).ok())
     }
 
-    fn from_ref(&self, r: (String, OwnedObjectPath)) -> Option<Node> {
+    fn node_at(&self, r: (String, OwnedObjectPath)) -> Option<Node> {
         let path = r.1.as_str().to_string();
         if path == "/org/a11y/atspi/null" || r.0.is_empty() {
             return None;
@@ -256,14 +256,14 @@ impl Accessible for AtspiNode {
             // <select>: the value is the selected option, one or two levels down.
             info.value = self.selected_option_name().unwrap_or_default();
         }
-        if info.role.is_editable_text() || matches!(info.role, Role::StaticText | Role::Label) {
-            if ifaces.iter().any(|i| i == "org.a11y.atspi.Text") {
-                if let Some(t) = self.call::<_, String>("org.a11y.atspi.Text", "GetText", &(0i32, 4096i32)) {
-                    if info.role.is_editable_text() {
-                        info.value = t;
-                    } else if info.name.is_empty() {
-                        info.name = t;
-                    }
+        if (info.role.is_editable_text() || matches!(info.role, Role::StaticText | Role::Label))
+            && ifaces.iter().any(|i| i == "org.a11y.atspi.Text")
+        {
+            if let Some(t) = self.call::<_, String>("org.a11y.atspi.Text", "GetText", &(0i32, 4096i32)) {
+                if info.role.is_editable_text() {
+                    info.value = t;
+                } else if info.name.is_empty() {
+                    info.name = t;
                 }
             }
         }
@@ -288,7 +288,7 @@ impl Accessible for AtspiNode {
     fn parent(&self) -> Option<Node> {
         let v = self.prop(ACC, "Parent")?;
         let r: (String, OwnedObjectPath) = v.try_into().ok()?;
-        self.from_ref(r)
+        self.node_at(r)
     }
 
     fn child_count(&self) -> usize {
@@ -299,7 +299,7 @@ impl Accessible for AtspiNode {
         self.call::<_, Vec<(String, OwnedObjectPath)>>(ACC, "GetChildren", &())
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|r| self.from_ref(r))
+            .filter_map(|r| self.node_at(r))
             .collect()
     }
 
@@ -307,7 +307,7 @@ impl Accessible for AtspiNode {
         const SELECTION: &str = "org.a11y.atspi.Selection";
         let n = self.prop_i32(SELECTION, "NSelectedChildren")?;
         if !(0..=200).contains(&n) { return None; }
-        (0..n).map(|i| self.from_ref(self.call(SELECTION, "GetSelectedChild", &(i,))?)).collect()
+        (0..n).map(|i| self.node_at(self.call(SELECTION, "GetSelectedChild", &(i,))?)).collect()
     }
 
     fn text(&self) -> Option<TextSnapshot> {
@@ -356,13 +356,13 @@ impl Accessible for AtspiNode {
         if !ok {
             return None;
         }
-        let table = self.prop(TC, "Table").and_then(|v| <(String, OwnedObjectPath)>::try_from(v).ok()).and_then(|r| self.from_ref(r))?;
+        let table = self.prop(TC, "Table").and_then(|v| <(String, OwnedObjectPath)>::try_from(v).ok()).and_then(|r| self.node_at(r))?;
         Some((row.max(0) as usize, col.max(0) as usize, table))
     }
 
     fn grid_cell(&self, row: usize, col: usize) -> Option<Node> {
         let r: (String, OwnedObjectPath) = self.call("org.a11y.atspi.Table", "GetAccessibleAt", &(row as i32, col as i32))?;
-        self.from_ref(r)
+        self.node_at(r)
     }
 
     fn grid_size(&self) -> Option<(usize, usize)> {
@@ -405,7 +405,7 @@ impl Accessible for AtspiNode {
 
     fn app_name(&self) -> String {
         self.call::<_, (String, OwnedObjectPath)>(ACC, "GetApplication", &())
-            .and_then(|r| self.from_ref(r))
+            .and_then(|r| self.node_at(r))
             .map(|a| a.info().name)
             .unwrap_or_default()
     }
