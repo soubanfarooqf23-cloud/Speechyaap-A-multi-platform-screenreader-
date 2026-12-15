@@ -1,0 +1,10 @@
+name: I have an idea
+description: Ask for something new or something better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Speechyaap to do?
+      description: Tell us how it would help you.
+    validations: { required: true }

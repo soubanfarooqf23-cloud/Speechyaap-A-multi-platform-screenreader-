@@ -1,0 +1,26 @@
+name: Something is wrong
+description: Speechyaap did not read something, read it wrongly, or stopped.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Say which keys you pressed, what you heard, and what you expected. Leave out passwords and private text.
+    validations: { required: true }
+  - type: dropdown
+    id: system
+    attributes:
+      label: Which system?
+      options: [Mac, Windows, Linux]
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: System version and Speechyaap version
+      placeholder: "macOS 15, Speechyaap 0.2.0"
+    validations: { required: true }
+  - type: input
+    id: app
+    attributes:
+      label: Which app or website?

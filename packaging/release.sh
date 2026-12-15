@@ -27,7 +27,7 @@ esac
 cargo build --locked --release --target "$other_arch-apple-darwin" -p speechyaap-app -p speechyaap-eci-host
 APP=$STAGE/Speechyaap.app
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp KEYS.txt README.md LICENSE "$APP/Contents/Resources/"
+cp KEYS.txt README.md docs/USER_GUIDE.md LICENSE "$APP/Contents/Resources/"
 cp packaging/macos/Info.plist "$APP/Contents/"
 for b in speechyaap speechyaap-eci-host; do
   lipo -create target/release/$b "target/$other_arch-apple-darwin/release/$b" -output "$APP/Contents/MacOS/$b"
@@ -41,7 +41,7 @@ codesign --force ${RT[@]+"${RT[@]}"} --sign "${ID:--}" --identifier org.lumen-sr
 codesign --force ${RT[@]+"${RT[@]}"} --sign "${ID:--}" --identifier org.lumen-sr.lumen "$APP"
 codesign --verify --deep --strict "$APP"
 "$APP/Contents/MacOS/speechyaap" --selftest
-cp KEYS.txt README.md LICENSE "$STAGE/"
+cp KEYS.txt README.md docs/USER_GUIDE.md LICENSE "$STAGE/"
 (cd "$STAGE" && ditto -c -k --keepParent Speechyaap.app "$OUT/Speechyaap-$VER-macos-universal.zip")
 # Keep the signed app next to the build for local use (same identity keeps privacy grants).
 rm -rf target/release/Speechyaap.app && cp -R "$APP" target/release/Speechyaap.app
@@ -68,13 +68,13 @@ docker run --platform linux/arm64 --rm -v "$ROOT":/src -v speechyaap-reltarget:/
 '
 BIN=$STAGE/bin
 W=$STAGE/Speechyaap-$VER-windows-x64; mkdir -p "$W"
-cp "$BIN/speechyaap.exe" "$BIN/speechyaap-eci-host.exe" "$BIN/speechyaap-eci-host-x86.exe" KEYS.txt README.md LICENSE "$W/"
+cp "$BIN/speechyaap.exe" "$BIN/speechyaap-eci-host.exe" "$BIN/speechyaap-eci-host-x86.exe" KEYS.txt README.md docs/USER_GUIDE.md LICENSE "$W/"
 packaging/fetch-voice.sh windows-x64 "$W" >/dev/null
 (cd "$STAGE" && zip -qr "$OUT/Speechyaap-$VER-windows-x64.zip" "Speechyaap-$VER-windows-x64")
 for A in x86_64 aarch64; do
   L=$STAGE/Speechyaap-$VER-linux-$A; mkdir -p "$L"
   cp "$BIN/speechyaap-linux-$A" "$L/speechyaap"; cp "$BIN/speechyaap-eci-host-linux-$A" "$L/speechyaap-eci-host"
-  cp KEYS.txt README.md LICENSE "$L/"
+  cp KEYS.txt README.md docs/USER_GUIDE.md LICENSE "$L/"
   packaging/fetch-voice.sh linux-$A "$L" >/dev/null
   (cd "$STAGE" && tar czf "$OUT/Speechyaap-$VER-linux-$A.tar.gz" "Speechyaap-$VER-linux-$A")
 done

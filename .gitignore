@@ -1,2 +1,13 @@
 /target
 packaging/.cache/
+.claude/
+.DS_Store
+
+# Never commit secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.mobileprovision

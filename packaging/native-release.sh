@@ -26,7 +26,7 @@ name=Speechyaap-$version-$platform
 package="$stage/$name"
 mkdir -p "$package"
 cargo build --locked --release -p speechyaap-app -p speechyaap-eci-host
-cp "target/release/speechyaap$ext" "target/release/speechyaap-eci-host$ext" README.md LICENSE "$package/"
+cp "target/release/speechyaap$ext" "target/release/speechyaap-eci-host$ext" README.md docs/USER_GUIDE.md LICENSE "$package/"
 if [[ $platform == windows-x64 ]]; then
   cargo build --locked --release --target i686-pc-windows-msvc -p speechyaap-eci-host
   cp target/i686-pc-windows-msvc/release/speechyaap-eci-host.exe "$package/speechyaap-eci-host-x86.exe"

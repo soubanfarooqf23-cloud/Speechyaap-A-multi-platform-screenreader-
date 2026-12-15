@@ -1,0 +1,76 @@
+# Builds and tests every package. A version tag (v1.2.3) also makes a draft release.
+name: release
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, name: macos }
+          - { os: windows-latest, name: windows-x64 }
+          # The oldest supported Ubuntu, so the program also runs on older systems.
+          - { os: ubuntu-22.04, name: linux-x86_64 }
+          - { os: ubuntu-22.04-arm, name: linux-aarch64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag matches the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
+          test "$GITHUB_REF_NAME" = "v$version"
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          rustup target add i686-pc-windows-msvc
+          # Build the Visual C++ runtime in, so users do not have to install it.
+          echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
+      - if: runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - run: cargo test --locked --workspace
+      - name: Build and test the packaged reader
+        shell: bash
+        run: OUT="$PWD/target/dist" packaging/native-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.name }}
+          path: |
+            target/dist/*.zip
+            target/dist/*.tar.gz
+          if-no-files-found: error
+  draft-release:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - name: Give the files names that never change, so download links keep working
+        run: |
+          cd dist
+          v=${GITHUB_REF_NAME#v}
+          mv "Speechyaap-$v-macos-universal.zip" Speechyaap-macos.zip
+          mv "Speechyaap-$v-windows-x64.zip" Speechyaap-windows-x64.zip
+          mv "Speechyaap-$v-linux-x86_64.tar.gz" Speechyaap-linux-x86_64.tar.gz
+          mv "Speechyaap-$v-linux-aarch64.tar.gz" Speechyaap-linux-aarch64.tar.gz
+          sha256sum Speechyaap-* > SHA256SUMS.txt
+      - run: |
+          notes=docs/releases/$GITHUB_REF_NAME.md
+          if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+            --title "Speechyaap ${GITHUB_REF_NAME#v}" "$@"
