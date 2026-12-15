@@ -476,7 +476,8 @@ mod tests {
         assert_eq!(utterance_budget(0, 100), Duration::from_millis(34000));
     }
 
-    /// A synth that takes 30ms per utterance, to test sequencing.
+    /// A synth that takes 30ms per utterance, to test sequencing. "long" takes
+    /// 1s, so it is still playing when interrupted even on a busy machine.
     struct Slow {
         log: Arc<Mutex<Vec<String>>>,
         until: Option<Instant>,
@@ -487,7 +488,8 @@ mod tests {
         }
         fn speak(&mut self, t: &str) {
             self.log.lock_ok().push(t.into());
-            self.until = Some(Instant::now() + Duration::from_millis(30));
+            let ms = if t == "long" { 1000 } else { 30 };
+            self.until = Some(Instant::now() + Duration::from_millis(ms));
         }
         fn cancel(&mut self) {
             if self.until.take().is_some() {
