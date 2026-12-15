@@ -1,6 +1,6 @@
 # Speechyaap user guide
 
-The full guide to every feature. New here? Start with the [README](https://github.com/__OWNER__/Speechyaap#readme).
+The full guide to every feature. New here? Start with the [README](https://github.com/soubanfarooqf23-cloud/Speechyaap#readme).
 
 A fast, memory-efficient screen reader written in Rust for macOS, Windows and Linux.
 It uses macOS Accessibility, Windows UI Automation and Linux AT-SPI to read controls.

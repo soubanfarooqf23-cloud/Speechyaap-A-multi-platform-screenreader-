@@ -5,12 +5,12 @@
 Speechyaap reads your screen out loud, so you can use your computer without seeing it.
 Press a key, and it tells you where you are and what you can do.
 
-### [Download Speechyaap](https://__OWNER__.github.io/Speechyaap/)
+### [Download Speechyaap](https://soubanfarooqf23-cloud.github.io/Speechyaap/)
 
-[All releases](https://github.com/__OWNER__/Speechyaap/releases) ·
+[All releases](https://github.com/soubanfarooqf23-cloud/Speechyaap/releases) ·
 [User guide](docs/USER_GUIDE.md) ·
 [All keys](KEYS.txt) ·
-[Report a problem](https://github.com/__OWNER__/Speechyaap/issues/new/choose) ·
+[Report a problem](https://github.com/soubanfarooqf23-cloud/Speechyaap/issues/new/choose) ·
 [Help build it](CONTRIBUTING.md)
 
 ## Why Speechyaap?
@@ -25,7 +25,7 @@ Press a key, and it tells you where you are and what you can do.
 
 ## Get started
 
-1. **Download** the file for your computer from the [download page](https://__OWNER__.github.io/Speechyaap/).
+1. **Download** the file for your computer from the [download page](https://soubanfarooqf23-cloud.github.io/Speechyaap/).
 2. **Unzip** it and **open** Speechyaap. The download page has the steps for each system.
 3. **Press CapsLock + 1**, then press any key to hear what it does. Press CapsLock + 1 again to stop.
 
@@ -71,14 +71,14 @@ Speechyaap is young, at version 0.2. Please keep your current screen reader inst
 You do not need to write code. Trying Speechyaap and telling us what went wrong is a big help,
 above all if you use a screen reader every day.
 
-- [Report a problem or share an idea](https://github.com/__OWNER__/Speechyaap/issues/new/choose)
+- [Report a problem or share an idea](https://github.com/soubanfarooqf23-cloud/Speechyaap/issues/new/choose)
 - [Work on the code](CONTRIBUTING.md)
 - [Report a security problem privately](SECURITY.md)
 
 ## For developers
 
 ```sh
-git clone https://github.com/__OWNER__/Speechyaap.git
+git clone https://github.com/soubanfarooqf23-cloud/Speechyaap.git
 cd Speechyaap
 cargo test --workspace
 cargo run --release -p speechyaap-app
