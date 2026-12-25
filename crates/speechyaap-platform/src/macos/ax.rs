@@ -336,7 +336,12 @@ impl Accessible for MacNode {
         let b = |i: usize| v[i].as_ref().and_then(|c| c.as_bool());
         let role_s = s(I_ROLE);
         let sub = s(I_SUBROLE);
-        let role = map_role(&role_s, &sub);
+        let mut role = map_role(&role_s, &sub);
+        // Terminal.app names its text view "shell"; other terminal apps
+        // (iTerm2, Warp, Ghostty...) are recognised by their process.
+        if role_s == "AXTextArea" && (s(I_DESC) == "shell" || is_terminal_pid(self.pid())) {
+            role = Role::Terminal;
+        }
         let mut info = NodeInfo { role, role_text: s(I_ROLEDESC), ..Default::default() };
         info.is_sidebar = sub == "AXSourceList" || s(I_IDENTIFIER).to_ascii_lowercase().contains("sidebar");
         if role == Role::Group {
@@ -446,7 +451,7 @@ impl Accessible for MacNode {
                 }
                 info.role_text = landmark_name(&sub).into();
             }
-            Role::Edit if role_s == "AXTextArea" => {
+            Role::Edit | Role::Terminal if role_s == "AXTextArea" => {
                 info.states.insert(States::MULTILINE);
                 info.value = value_text;
             }
@@ -723,6 +728,24 @@ fn child_text(n: &MacNode, depth: u32) -> String {
         }
     }
     parts.join(", ")
+}
+
+/// Whether a process is a terminal emulator (cached per process).
+fn is_terminal_pid(pid: i32) -> bool {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static CACHE: OnceLock<Mutex<HashMap<i32, bool>>> = OnceLock::new();
+    let mut m = CACHE.get_or_init(Default::default).lock_ok();
+    if let Some(v) = m.get(&pid) {
+        return *v;
+    }
+    let name = application(pid).get_string("AXTitle").to_lowercase();
+    let v = matches!(name.as_str(), "terminal" | "iterm2" | "iterm" | "warp" | "alacritty" | "kitty" | "wezterm" | "wezterm-gui" | "hyper" | "ghostty" | "tabby");
+    if m.len() > 256 {
+        m.clear();
+    }
+    m.insert(pid, v);
+    v
 }
 
 pub fn system_wide() -> MacNode {

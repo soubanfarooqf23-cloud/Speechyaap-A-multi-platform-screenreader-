@@ -288,6 +288,27 @@ pub fn run(audible: Option<Box<dyn Synth>>) -> Report {
         speech.wait_idle(Duration::from_secs(20));
         log.lock().unwrap().clone()
     };
+    // Like step, then runs the timers the event scheduled.
+    let tstep = |app: &mut App, ev: AppEvent| -> Vec<String> {
+        log.lock().unwrap().clear();
+        app.handle(ev);
+        // Then whatever the event scheduled (terminal settle timers).
+        app.fire_timers();
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(250) {
+            match rx.recv_timeout(Duration::from_millis(40)) {
+                Ok(AppEvent::KeyActivity) => {}
+                Ok(e) => app.handle(e),
+                Err(_) => {
+                    if speech.is_idle() {
+                        break;
+                    }
+                }
+            }
+        }
+        speech.wait_idle(Duration::from_secs(20));
+        log.lock().unwrap().clone()
+    };
     let mut expect = |name: &str, said: Vec<String>, want: &dyn Fn(&str) -> bool| {
         let all = said.join(" | ");
         if said.iter().any(|s| want(s)) {
@@ -1062,15 +1083,15 @@ pub fn run(audible: Option<Box<dyn Synth>>) -> Report {
     step(&mut app, AppEvent::Focus(term.clone()));
     step(&mut app, AppEvent::KeyPassed(g("enter")));
     term.set_text("$ ls\nnotes.txt  todo.txt\n$ ", 30);
-    let s = step(&mut app, AppEvent::ValueChanged(term.clone()));
+    let s = tstep(&mut app, AppEvent::ValueChanged(term.clone()));
     expect("terminal: new output is read, not the command", s, &|t| t.starts_with("notes.txt") && !t.starts_with("ls"));
     // A spinner redrawing its line ("Working 3s", "Working 4s") is read once.
     std::thread::sleep(Duration::from_millis(300));
     term.set_text("$ ls\nnotes.txt  todo.txt\nWorking 3s", 30);
-    let s1 = step(&mut app, AppEvent::ValueChanged(term.clone()));
+    let s1 = tstep(&mut app, AppEvent::ValueChanged(term.clone()));
     std::thread::sleep(Duration::from_millis(1100));
     term.set_text("$ ls\nnotes.txt  todo.txt\nWorking 4s", 30);
-    let s2 = step(&mut app, AppEvent::ValueChanged(term.clone()));
+    let s2 = tstep(&mut app, AppEvent::ValueChanged(term.clone()));
     expect("terminal: spinner and timer redraws are not repeated", vec![format!("{}|{}", s1.join(" "), s2.len())], &|t| t == "Working 3s|0");
     term.set_text("  GNU nano 7.2   notes.txt\nhello\n[ Wrote 1 line ]\n^G Help  ^O Write Out\n^X Exit  M-U Undo\n", 0);
     let s = step(&mut app, cmd(C::AppStatusLine, 0));
@@ -1086,6 +1107,46 @@ pub fn run(audible: Option<Box<dyn Synth>>) -> Report {
     expect("recent message 2", s, &|t| t.starts_with("notes.txt"));
     let s = step(&mut app, cmd(C::AppKeysHelp, 0));
     expect("per-app help: terminal", s, &|t| t.starts_with("terminal commands"));
+    // A burst of redraws (a command printing line by line) is one utterance.
+    std::thread::sleep(Duration::from_millis(300));
+    let mut buf = String::from("$ make\n");
+    term.set_text(&buf, buf.len());
+    tstep(&mut app, AppEvent::ValueChanged(term.clone()));
+    log.lock().unwrap().clear();
+    for l in ["compiling alpha", "compiling beta", "build finished"] {
+        buf.push_str(l);
+        buf.push('\n');
+        term.set_text(&buf, buf.len());
+        app.handle(AppEvent::ValueChanged(term.clone()));
+    }
+    let s = tstep(&mut app, AppEvent::KeyActivity);
+    expect("terminal: a burst of output is read once, as one piece", vec![format!("{}|{}", s.len(), s.join(" "))], &|t| t.starts_with("1|compiling alpha") && t.contains("build finished"));
+    // Up arrow recalls history: the recalled command is read.
+    buf.push_str("$ ");
+    term.set_text(&buf, buf.len());
+    tstep(&mut app, AppEvent::ValueChanged(term.clone()));
+    app.handle(AppEvent::KeyPassed(g("upArrow")));
+    buf.push_str("git status");
+    term.set_text(&buf, buf.len());
+    let s = tstep(&mut app, AppEvent::CaretMoved(term.clone()));
+    expect("terminal: Up arrow reads the recalled command", s, &|t| t.contains("git status"));
+    // Tab completion: only what was added.
+    app.handle(AppEvent::KeyPassed(g("tab")));
+    buf.push_str(" --short");
+    term.set_text(&buf, buf.len());
+    let s = tstep(&mut app, AppEvent::ValueChanged(term.clone()));
+    expect("terminal: Tab completion reads what it added", s, &|t| t.contains("short") && !t.contains("git status"));
+    // Focus on a terminal with a long scrollback: just the current line.
+    let mut big = String::new();
+    for i in 0..400 {
+        big.push_str(&format!("old output line {i}\n"));
+    }
+    big.push_str("$ ");
+    term.set_text(&big, big.len());
+    let other = window.add(node(Role::Button, "Other"));
+    step(&mut app, AppEvent::Focus(other));
+    let s = step(&mut app, AppEvent::Focus(term.clone()));
+    expect("terminal: focus reads the current line, not the whole buffer", s, &|t| t.contains("terminal") && !t.contains("old output line 1") && t.len() < 120);
 
     // ---- Mouse.
     let s = step(&mut app, cmd(C::MouseLeftLock, 0));

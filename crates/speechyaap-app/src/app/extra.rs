@@ -260,7 +260,8 @@ impl App {
             }
             lines.join("\n")
         };
-        if text.trim().is_empty() {
+        // Nothing but symbols (a bare "$" or "%" prompt): not news.
+        if !text.chars().any(char::is_alphanumeric) {
             return;
         }
         // Status lines of terminal programs (spinners, timers, progress)

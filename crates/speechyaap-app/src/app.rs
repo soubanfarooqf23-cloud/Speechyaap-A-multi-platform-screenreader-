@@ -106,6 +106,10 @@ pub struct App {
     /// When to re-read the focused text field after a key: catches
     /// deletions in apps that send no value or caret event for them.
     edit_check: Option<Instant>,
+    /// Terminal output arrives in bursts of redraws: the text before the
+    /// burst and when it began. Read once when it settles.
+    term_pending: Option<(Option<TextSnapshot>, Instant)>,
+    term_check: Option<Instant>,
     /// Auto focus mode: Up/Down in a text field entered from browse mode;
     /// when the caret could not move, the key leaves the field (JAWS).
     edge_check: Option<(Instant, bool, usize)>,
@@ -235,6 +239,8 @@ impl App {
             selection_owner: None,
             selection_check: None,
             edit_check: None,
+            term_pending: None,
+            term_check: None,
             edge_check: None,
             auto_field: false,
             quiet_focus: None,
@@ -355,7 +361,7 @@ impl App {
 
     pub fn run(&mut self, rx: Receiver<AppEvent>) -> i32 {
         loop {
-            let next = [self.selection_check, self.edit_check, self.edge_check.map(|(t, ..)| t), self.menu_check, self.dead_check.as_ref().map(|(t, ..)| *t)].into_iter().flatten().min();
+            let next = [self.selection_check, self.edit_check, self.term_check, self.edge_check.map(|(t, ..)| t), self.menu_check, self.dead_check.as_ref().map(|(t, ..)| *t)].into_iter().flatten().min();
             let ev = if let Some(check) = next {
                 if check <= Instant::now() {
                     self.router.begin_busy();
@@ -395,7 +401,7 @@ impl App {
     /// Run every pending timer now (self-test).
     pub(crate) fn fire_timers(&mut self) {
         let now = Instant::now();
-        for t in [&mut self.selection_check, &mut self.edit_check] {
+        for t in [&mut self.selection_check, &mut self.edit_check, &mut self.term_check] {
             if t.is_some() {
                 *t = Some(now);
             }
@@ -423,6 +429,10 @@ impl App {
         if self.edit_check.is_some_and(|t| t <= now) {
             self.edit_check = None;
             self.check_edit();
+        }
+        if self.term_check.is_some_and(|t| t <= now) {
+            self.term_check = None;
+            self.flush_terminal();
         }
         if let Some((t, down, caret)) = self.edge_check.filter(|(t, ..)| *t <= now) {
             let _ = t;
@@ -522,6 +532,14 @@ impl App {
     fn check_edit(&mut self) {
         let Some(node) = self.focus.clone() else { return };
         if !(self.focus_info.role.is_editable_text() || self.focus_info.states.contains(States::EDITABLE)) {
+            return;
+        }
+        if self.focus_info.role == Role::Terminal {
+            // The terminal's own settle timer reads the change (once).
+            if self.term_pending.is_none() {
+                self.term_pending = Some((self.focus_text.clone(), Instant::now()));
+                self.term_check = Some(Instant::now());
+            }
             return;
         }
         let Some(new) = node.text() else { return };
@@ -689,6 +707,8 @@ impl App {
                 if matches!(g.key, Key::Up | Key::Down) && g.mods == Mods::NONE && !self.router.browse_mode.load(Ordering::Relaxed) {
                     let eligible = self.cfg.general.auto_explore
                         && !self.focus_in_app
+                        // A shell's Up/Down recall history: never leave.
+                        && self.focus_info.role != Role::Terminal
                         && (self.auto_field || self.explore || self.can_auto_explore()
                             // A browser's empty address bar: Down goes into the page.
                             || (is_browser(&self.app_name) && !self.router.in_document.load(Ordering::Relaxed)
@@ -1008,6 +1028,12 @@ impl App {
         if fm && (spoken_info.name.is_empty() || matches!(info.role, Role::Row | Role::TreeItem)) && matches!(info.role, Role::Row | Role::TreeItem | Role::Cell | Role::ListItem) {
             spoken_info.name = item_name(&node);
         }
+        // A terminal or a multi-line document: say the line at the caret,
+        // never the whole buffer (Terminal's is thousands of characters).
+        let focus_text = if info.role.is_editable_text() { node.text() } else { None };
+        if spoken_info.value.contains('\n') && (info.role == Role::Terminal || info.states.contains(States::MULTILINE) || info.role == Role::Document) {
+            spoken_info.value = focus_text.as_ref().map(|t| caret_line(t, info.role == Role::Terminal)).unwrap_or_default();
+        }
         parts.push(speak_object(&spoken_info, Reason::Focus, &self.opts()));
         if files::is_collection(info.role) && is_empty_collection(&node) {
             parts.push("empty".into());
@@ -1026,7 +1052,8 @@ impl App {
         }
         self.braille_show(&object_region(&info), None);
 
-        self.focus_text = if info.role.is_editable_text() { node.text() } else { None };
+        self.focus_text = focus_text;
+        self.term_pending = None;
         self.typed_word.clear();
         self.navigator = Some(node.clone());
         self.load_review_from(&node, &info);
@@ -1449,6 +1476,15 @@ impl App {
             self.focus_info = info;
             return;
         }
+        if info.role == Role::Terminal || (info.role.is_editable_text() && extra::is_terminal(&self.app_name)) {
+            // Coalesce: one read ~60 ms after the redraws stop (at most
+            // every 400 ms while output keeps coming), not one per redraw.
+            let now = Instant::now();
+            let start = self.term_pending.get_or_insert_with(|| (self.focus_text.clone(), now)).1;
+            self.term_check = Some((now + TERM_SETTLE).min(start + TERM_MAX_WAIT));
+            self.focus_info = info;
+            return;
+        }
         if info.role.is_editable_text() {
             let new = node.text();
             if let (Some(old), Some(new)) = (self.focus_text.clone(), &new) {
@@ -1467,9 +1503,50 @@ impl App {
         self.focus_info = info;
     }
 
+    /// Reads what changed in the terminal once its redraws settled.
+    fn flush_terminal(&mut self) {
+        let Some((old, _)) = self.term_pending.take() else { return };
+        let Some(f) = self.focus.clone() else { return };
+        let Some(new) = f.text() else { return };
+        let info = f.info();
+        if let Some(old) = old.filter(|o| o.text != new.text || o.caret != new.caret) {
+            let recall = self.last_key.is_some_and(|(g, t)| t.elapsed() < Duration::from_millis(900) && is_line_recall(&g));
+            if recall {
+                // History (Up/Down, control+P/N/R) or completion (Tab): the
+                // new command line, or just what completion added.
+                let (was, now) = (caret_line(&old, false), caret_line(&new, false));
+                if was != now {
+                    let tab = self.last_key.is_some_and(|(g, _)| g.key == Key::Tab);
+                    let said = match now.strip_prefix(was.as_str()) {
+                        Some(added) if tab && !added.trim().is_empty() => added.to_string(),
+                        _ => now,
+                    };
+                    let t = process(said.trim(), self.cfg.speech.symbol_level);
+                    self.say_now(if t.is_empty() { "blank".into() } else { t });
+                }
+            } else {
+                self.echo_deletion(&old, &new);
+                self.extra_text_changed(&info, &old, &new);
+            }
+        }
+        self.focus_text = Some(new);
+        self.focus_info = info;
+    }
+
     fn on_caret(&mut self, node: Node) {
         if !self.is_focus(&node) {
             return;
+        }
+        if self.focus_info.role == Role::Terminal {
+            // Terminals move the cursor as they print, recall history or
+            // complete: let the settled text decide what to say.
+            let now = Instant::now();
+            let changed = self.term_pending.is_some() || self.last_key.is_some_and(|(g, t)| t.elapsed() < Duration::from_millis(700) && is_line_recall(&g));
+            if changed || node.text().zip(self.focus_text.as_ref()).is_some_and(|(n, o)| n.text != o.text) {
+                let start = self.term_pending.get_or_insert_with(|| (self.focus_text.clone(), now)).1;
+                self.term_check = Some((now + TERM_SETTLE).min(start + TERM_MAX_WAIT));
+                return;
+            }
         }
         let Some(new) = node.text() else { return };
         let old = self.focus_text.replace(new.clone());
@@ -3465,6 +3542,31 @@ fn open_path(p: &std::path::Path) {
         "xdg-open"
     };
     let _ = std::process::Command::new(opener).arg(p).spawn();
+}
+
+const TERM_SETTLE: Duration = Duration::from_millis(60);
+const TERM_MAX_WAIT: Duration = Duration::from_millis(400);
+
+/// Keys that make a shell redraw its command line: history and completion.
+fn is_line_recall(g: &Gesture) -> bool {
+    match g.key {
+        Key::Up | Key::Down => g.mods == Mods::NONE,
+        Key::Tab => g.mods == Mods::NONE,
+        Key::Char('p' | 'n' | 'r') => g.mods == Mods::CTRL,
+        _ => false,
+    }
+}
+
+/// The line at the caret. In a terminal an empty prompt line says the last
+/// line of output instead, which is what the user is waiting for.
+pub(crate) fn caret_line(t: &TextSnapshot, terminal: bool) -> String {
+    let v = TextView::new(&t.text);
+    let n = t.text.chars().count();
+    let line = v.unit_text(t.caret.min(n.saturating_sub(1)), Unit::Line);
+    if terminal && line.trim().is_empty() {
+        return t.text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim_end().to_string();
+    }
+    line.trim_end_matches(['\n', '\r']).to_string()
 }
 
 #[cfg(test)]
