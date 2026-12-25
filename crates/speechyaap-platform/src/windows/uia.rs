@@ -237,6 +237,8 @@ impl Accessible for UiaNode {
         self.key
     }
 
+    // The body reads the attributes (with early returns); tidy runs on every result.
+    #[allow(clippy::redundant_closure_call)]
     fn info(&self) -> NodeInfo {
         let mut info = (|| -> NodeInfo {
         ensure_com();

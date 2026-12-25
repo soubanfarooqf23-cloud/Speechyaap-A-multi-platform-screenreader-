@@ -330,6 +330,8 @@ impl Accessible for MacNode {
         unsafe { CFHash(self.el.0) as u64 }
     }
 
+    // The body reads the attributes (with early returns); tidy runs on every result.
+    #[allow(clippy::redundant_closure_call)]
     fn info(&self) -> NodeInfo {
         let mut info = (|| -> NodeInfo {
         let v = self.bulk();
