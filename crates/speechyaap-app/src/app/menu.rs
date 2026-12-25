@@ -87,6 +87,7 @@ pub enum Tg {
     Confirm,
     AnnounceStartup,
     CapPitch,
+    RateBoost,
     SayCap,
     MacKeyboardNav,
     AutoLanguage,
@@ -230,6 +231,7 @@ impl App {
                         mi("Head size", Mk::Num(Nm::HeadSize, c.speech.head_size)),
                         mi("Roughness", Mk::Num(Nm::Roughness, c.speech.roughness)),
                         mi("Breathiness", Mk::Num(Nm::Breathiness, c.speech.breathiness)),
+                        t(Tg::RateBoost, "Rate boost (faster top speed)", c.speech.rate_boost),
                     ]);
                 }
                 v
@@ -548,6 +550,10 @@ impl App {
             Tg::Confirm => c.agent.confirm_actions = v,
             Tg::AnnounceStartup => c.general.announce_startup = v,
             Tg::CapPitch => c.speech.cap_pitch_change = v,
+            Tg::RateBoost => {
+                c.speech.rate_boost = v;
+                self.speech.set_param("rate_boost", v as u8);
+            }
             Tg::SayCap => c.speech.say_cap_before_capitals = v,
         }
     }

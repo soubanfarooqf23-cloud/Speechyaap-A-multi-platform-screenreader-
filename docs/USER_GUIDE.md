@@ -28,8 +28,15 @@ engine, offline) speaks instead, then the system voice, then eSpeak NG. Change i
 
 Rate, pitch and volume are under Settings → Speech and in the voice settings ring
 (CapsLock+Control+arrows). With a licensed Eloquence engine (Windows/Linux) the same menu also has
-Eloquence's own **inflection, head size, roughness and breathiness**. Apple's Eloquence voices only
-offer rate, pitch and volume.
+Eloquence's own **inflection, head size, roughness and breathiness**, and **Rate boost** for a
+faster top speed. Apple's Eloquence voices only offer rate, pitch and volume.
+
+With an ECI engine (Eloquence or IBM ViaVoice, for example from NVDA's IBMTTS add-on) Speechyaap
+plays the engine's sound itself, so speech starts in a few hundredths of a second, stops at once,
+and follows audio ducking and sound split. Rates match NVDA's IBMTTS driver. Every language the
+engine has installed appears in the voice list. Text that is known to crash or confuse these
+engines is fixed before it reaches them. If Speechyaap does not find your engine, set
+`eci_library` to the full path of `eci.dll` (Windows) or `libibmeci.so` (Linux).
 
 ### Pronunciations
 
@@ -203,12 +210,12 @@ Press **CapsLock+Alt+H** in any app to hear the commands that matter there.
 
 | App | Keys |
 |---|---|
-| Terminals (Terminal, iTerm2, Windows Terminal, GNOME Terminal, Konsole...) and **nano** | New output is read automatically (CapsLock+Shift+5 toggles). CapsLock+Shift+E reads nano's status line, CapsLock+Control+E its shortcut help ("control O Write Out"). CapsLock+arrows review the screen |
+| Terminals (Terminal, iTerm2, Windows Terminal, GNOME Terminal, Konsole...) and **nano** | Arriving in a terminal reads the current line, not the whole screen. New output is read automatically, once it settles, as one piece (CapsLock+Shift+5 toggles). Up and Down (history), control+R and Tab (completion) read the new command line. CapsLock+Shift+E reads nano's status line, CapsLock+Control+E its shortcut help ("control O Write Out"). CapsLock+arrows review the screen |
 | Browsers (Safari, Chrome, Edge, Firefox) | CapsLock+Shift+K reads the page address (twice copies it), CapsLock+Shift+T lists tabs and switches to one, plus browse mode |
 | Editors (TextEdit, Notepad, Word, Pages, gedit, VS Code) | CapsLock+Shift+I: line, total lines, words and characters. Sentence keys, CapsLock+F formatting |
 | Spreadsheets (Excel, Numbers, LibreOffice Calc) | Table keys above, CapsLock+Alt+F reads the formula, CapsLock+Alt+C the comment |
 | Presentations (PowerPoint, Keynote) | CapsLock+Shift+P reads the speaker notes |
-| Mail and chat (Mail, Outlook, Messages, WhatsApp, Slack, Teams) | CapsLock+Control+1 to 9 read the most recent messages (twice copies) |
+| Mail and chat (Mail, Outlook, Messages, WhatsApp, Slack, Teams) | CapsLock+Control+1 to 9 read the most recent messages (twice copies). Phone-style hints such as "Double tap to open chat" are left out |
 
 ### Add-ons
 

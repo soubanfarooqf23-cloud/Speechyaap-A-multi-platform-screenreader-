@@ -119,7 +119,14 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
     let Some(router) = ROUTER.get() else { return CallNextHookEx(None, code, wparam, lparam) };
     let msg = wparam.0 as u32;
     let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
-    let key = map_vk(kb.vkCode, kb.flags.0 & LLKHF_EXTENDED != 0);
+    // VK_PACKET: a character sent as text (on-screen keyboards, IMEs,
+    // dictation, AutoHotkey). The character is in the scan code.
+    const VK_PACKET: u32 = 0xE7;
+    let packet = (kb.vkCode == VK_PACKET).then(|| char::from_u32(kb.scanCode)).flatten().filter(|c| !c.is_control());
+    let key = match packet {
+        Some(c) => Key::Char(c.to_lowercase().next().unwrap_or(c)),
+        None => map_vk(kb.vkCode, kb.flags.0 & LLKHF_EXTENDED != 0),
+    };
     let vk = kb.vkCode;
     let d = std::panic::catch_unwind(|| {
         let repeat = {
@@ -131,7 +138,13 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
             }
         };
         let mods = mods_now();
-        let text = if down { typed_char(vk, mods) } else { None };
+        let text = if !down {
+            None
+        } else if packet.is_some() {
+            packet
+        } else {
+            typed_char(vk, mods)
+        };
         router.handle(KeyEvent { key, down, mods, text, repeat })
     })
     .unwrap_or(Decision::Pass);

@@ -15,6 +15,10 @@
 //! speechyaap --worker [--synth NAME] [--speech-log FILE] [--no-input] [--exit-after SECS]
 //! ```
 
+// Windows: no console window. Speechyaap would read its own log in it (and,
+// with the console in front, what it had just said, over and over).
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app;
 mod logger;
 mod selftest;
@@ -34,7 +38,22 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
 }
 
+/// Run from a command prompt, print there as a console program would.
+#[cfg(windows)]
+fn attach_parent_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(pid: u32) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    attach_parent_console();
     let args: Vec<String> = std::env::args().collect();
     let has = |f: &str| args.iter().any(|a| a == f);
     logger::init(has("--verbose"));
@@ -205,9 +224,13 @@ fn main() {
         }
         return;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if let Some(spec) = arg_value(&args, "--send-keys") {
-        if let Err(e) = speechyaap_platform::macos::system::send_test_keys(&spec) {
+        #[cfg(target_os = "macos")]
+        let r = speechyaap_platform::macos::system::send_test_keys(&spec);
+        #[cfg(windows)]
+        let r = speechyaap_platform::windows::system::send_test_keys(&spec);
+        if let Err(e) = r {
             log::error!("send-keys: {e}");
         }
         return;
@@ -463,6 +486,67 @@ fn worker(cfg: Config, cfg_path: std::path::PathBuf, cfg_err: Option<String>, ar
             None => lines.push("no foreground window".into()),
         }
         let _ = std::fs::write(&out, lines.join("\n"));
+        return 0;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(pid) = arg_value(args, "--dump-pid").and_then(|p| p.parse::<i32>().ok()) {
+        // Like --dump-tree, for an app in the background (no focus change),
+        // with the time each node's info and children took to read.
+        use speechyaap_core::model::Node;
+        let app: Node = std::sync::Arc::new(speechyaap_platform::macos::ax::application(pid));
+        let mut lines = vec![];
+        fn walk(n: &Node, depth: usize, lines: &mut Vec<String>, budget: &mut usize, total: &mut u128) {
+            if *budget == 0 || depth > 40 {
+                return;
+            }
+            *budget -= 1;
+            let t = Instant::now();
+            let i = n.info();
+            let ti = t.elapsed().as_micros();
+            let t = Instant::now();
+            let kids = n.children();
+            let tk = t.elapsed().as_micros();
+            *total += ti + tk;
+            lines.push(format!(
+                "{}{:?} [{}] name:{} value:{} desc:{} states:{:#x} kids:{} info:{}us kids:{}us",
+                "  ".repeat(depth), i.role, i.role_text, i.name.chars().count(), i.value.chars().count(),
+                i.description.chars().count(), i.states.0, kids.len(), ti, tk
+            ));
+            for k in kids.iter().take(80) {
+                walk(k, depth + 1, lines, budget, total);
+            }
+        }
+        let (mut budget, mut total) = (4000, 0u128);
+        let t = Instant::now();
+        walk(&app, 0, &mut lines, &mut budget, &mut total);
+        // Descriptions shared by 3+ nodes are the app's own UI text (hints),
+        // never a person's content: list those so verbose hints can be found.
+        fn descs(n: &Node, depth: usize, m: &mut std::collections::HashMap<String, usize>) {
+            if depth > 30 {
+                return;
+            }
+            let d = n.info().description;
+            if !d.is_empty() {
+                *m.entry(d).or_default() += 1;
+            }
+            for k in n.children().iter().take(80) {
+                descs(k, depth + 1, m);
+            }
+        }
+        let mut m = Default::default();
+        descs(&app, 0, &mut m);
+        if let Some(w) = app.children().into_iter().find(|k| k.info().role == speechyaap_core::model::Role::Window) {
+            for _ in 0..3 {
+                let t = Instant::now();
+                let b = speechyaap_core::browse::BrowseBuffer::build(&w);
+                lines.push(format!("browse build: {} items in {} ms", b.items.len(), t.elapsed().as_millis()));
+            }
+        }
+        for (d, c) in m.iter().filter(|(_, c)| **c >= 3) {
+            lines.push(format!("shared description x{c}: {d}"));
+        }
+        lines.push(format!("nodes: {} wall: {} ms ax: {} ms", 4000 - budget, t.elapsed().as_millis(), total / 1000));
+        let _ = std::fs::write(arg_value(args, "--out").unwrap_or_else(|| "/dev/stdout".into()), lines.join("\n"));
         return 0;
     }
     #[cfg(target_os = "macos")]

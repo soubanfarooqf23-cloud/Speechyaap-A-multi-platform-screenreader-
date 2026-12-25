@@ -332,6 +332,24 @@ impl NodeInfo {
         self
     }
     /// The best single line of text describing this node.
+    /// Cleans what an app reports before anyone speaks or shows it:
+    /// invisible direction marks (WhatsApp wraps every string in them) go,
+    /// and touch-screen hints ("Double tap to open chat", from apps built
+    /// for phones) are dropped: they are wrong on a computer and long.
+    pub fn tidy(&mut self) {
+        for s in [&mut self.name, &mut self.value, &mut self.description, &mut self.placeholder, &mut self.role_text] {
+            if s.chars().any(is_invisible_mark) {
+                *s = s.chars().filter(|c| !is_invisible_mark(*c)).collect::<String>().trim().to_string();
+            }
+        }
+        if is_touch_hint(&self.description) {
+            self.description.clear();
+        }
+        if is_touch_hint(&self.name) && !self.value.is_empty() {
+            self.name.clear();
+        }
+    }
+
     pub fn display_text(&self) -> &str {
         if !self.name.is_empty() {
             &self.name
@@ -341,6 +359,20 @@ impl NodeInfo {
             &self.description
         }
     }
+}
+
+/// Bidirectional and zero-width format characters: never spoken.
+pub fn is_invisible_mark(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// A phone screen reader's usage hint ("Double tap to open chat, double
+/// tap and hold for more options", "Swipe up or down to adjust").
+pub fn is_touch_hint(s: &str) -> bool {
+    let l = s.trim().to_lowercase();
+    ["double tap", "double-tap", "triple tap", "swipe up or down", "swipe left or right", "tap and hold", "touch and hold", "double tap and hold"]
+        .iter()
+        .any(|p| l.starts_with(p))
 }
 
 /// A developer identifier made speakable: "playPauseButton" → "play pause",
@@ -569,6 +601,18 @@ mod humanize_tests {
         assert_eq!(super::mask_secret("hunter2"), "\u{2022}".repeat(7));
         assert_eq!(super::mask_secret("p\u{e4}ss"), "\u{2022}".repeat(4));
         assert_eq!(super::mask_secret(""), "");
+    }
+    #[test]
+    fn tidy_drops_marks_and_touch_hints() {
+        let mut i = super::NodeInfo::new(super::Role::Button, "\u{200e}Ann\u{200e}");
+        i.value = "\u{200e}See you at 5\u{200f}".into();
+        i.description = "\u{200e}Double tap to open chat, \u{200e}Double tap and hold for more options".into();
+        i.tidy();
+        assert_eq!((i.name.as_str(), i.value.as_str(), i.description.as_str()), ("Ann", "See you at 5", ""));
+        let mut j = super::NodeInfo::new(super::Role::Button, "Send");
+        j.description = "Sends the message".into();
+        j.tidy();
+        assert_eq!(j.description, "Sends the message");
     }
     #[test]
     fn identifiers_become_words() {
