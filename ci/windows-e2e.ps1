@@ -204,6 +204,33 @@ Get-Process speechyaap -ErrorAction SilentlyContinue | ForEach-Object { $report.
 Stop-Process -Id $soakNp.Id -Force -ErrorAction SilentlyContinue
 (New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() }
 
+# --- One Speechyaap at a time: a second start replaces the first
+function Workers { @(Get-CimInstance Win32_Process -Filter "Name='speechyaap.exe'" | Where-Object { $_.CommandLine -match "--worker" }) }
+$before = Workers
+$report.Add("workers before a second start: $($before.Count)")
+$proc2 = Start-Process -FilePath $Exe -ArgumentList @("--speech-log", $Log, "--exit-after", "600", "--config", $Cfg) -PassThru
+Start-Sleep -Seconds 8
+$after = Workers
+$report.Add("workers after a second start: $($after.Count)")
+if ($after.Count -eq 1 -and $before.Count -ge 1 -and ($after[0].ProcessId -notin ($before | ForEach-Object { $_.ProcessId }))) { $report.Add("PASS: a second start replaces the running Speechyaap") } else { $report.Add("FAIL: a second start replaces the running Speechyaap"); $fail = 1 }
+Mark "single"
+$sn = Start-Process notepad -PassThru
+Start-Sleep -Seconds 3
+Keys "type:q"
+Start-Sleep -Milliseconds 800
+$qs = ((Section "single") -split "`n" | Where-Object { $_.Trim() -eq "q" }).Count
+if ($qs -eq 1) { $report.Add("PASS: typing is echoed once, not twice") } else { $report.Add("FAIL: typing is echoed once, not twice (heard $qs times)"); $fail = 1 }
+Stop-Process -Id $sn.Id -Force -ErrorAction SilentlyContinue
+# The launcher is ended (Task Manager): its worker must not run on unseen.
+$w = Workers
+Stop-Process -Id $proc2.Id -Force
+Start-Sleep -Seconds 6
+$left = Workers
+if ($left.Count -eq 0) { $report.Add("PASS: ending the launcher also ends the screen reader") } else { $report.Add("FAIL: ending the launcher also ends the screen reader ($($left.Count) left)"); $fail = 1; $left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force } }
+# Start again for the rest of the test.
+$proc = Start-Process -FilePath $Exe -ArgumentList @("--speech-log", $Log, "--exit-after", "600", "--config", $Cfg) -PassThru -RedirectStandardError (Join-Path $Work "stderr2.log")
+Start-Sleep -Seconds 6
+
 # --- quit
 Mark "quit"
 Keys "key:speechyaap+q"
