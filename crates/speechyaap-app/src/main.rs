@@ -205,9 +205,13 @@ fn main() {
         }
         return;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if let Some(spec) = arg_value(&args, "--send-keys") {
-        if let Err(e) = speechyaap_platform::macos::system::send_test_keys(&spec) {
+        #[cfg(target_os = "macos")]
+        let r = speechyaap_platform::macos::system::send_test_keys(&spec);
+        #[cfg(windows)]
+        let r = speechyaap_platform::windows::system::send_test_keys(&spec);
+        if let Err(e) = r {
             log::error!("send-keys: {e}");
         }
         return;

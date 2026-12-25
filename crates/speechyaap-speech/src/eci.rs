@@ -73,13 +73,20 @@ impl Shared {
     }
 }
 
-/// Engine speed (0..250) and extra speed-up for a 0..100 rate.
+/// Engine speed (ECI 0..250) and extra speed-up for a 0..100 rate.
+/// The scale is NVDA's IBMTTS driver's (40..156), so a rate sounds the
+/// same as there; IBM's speed curve is steep (156 is already ~1000 words a
+/// minute). Rate boost multiplies by 1.6 as that driver does, and above 80
+/// adds up to 1.6x more by time compression: faster than any setting there.
 pub fn rate_to_engine(rate: u8, boost: bool) -> (i32, f64) {
-    let speed = rate.min(100) as f64 * 2.5;
-    // NVDA's IBMTTS driver boosts by 1.6; past the engine's top speed the
-    // rest is done by time compression, so 100 is about 1.6x faster still.
-    let target = if boost { speed * 1.6 } else { speed };
-    ((target.min(250.0)).round() as i32, (target / 250.0).max(1.0))
+    let r = rate.min(100) as f64;
+    let base = 40.0 + r * 1.16;
+    if !boost {
+        return (base.round() as i32, 1.0);
+    }
+    let speed = (base * 1.6).min(250.0);
+    let extra = 1.0 + ((r - 80.0).max(0.0) / 20.0) * 0.6;
+    (speed.round() as i32, extra)
 }
 
 fn decode_b64(s: &str) -> Vec<u8> {
@@ -580,6 +587,18 @@ mod tests {
         assert_eq!(search(&root, &[name], 6, &mut 0), Some(deep.join(name)));
         assert_eq!(search(&root, &[name], 2, &mut 0), None, "depth limit");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rate_scale_matches_nvda_and_boost_goes_further() {
+        assert_eq!(rate_to_engine(0, false), (40, 1.0));
+        assert_eq!(rate_to_engine(50, false), (98, 1.0));
+        assert_eq!(rate_to_engine(100, false), (156, 1.0));
+        assert_eq!(rate_to_engine(50, true).0, 157);
+        let (speed, extra) = rate_to_engine(100, true);
+        assert_eq!(speed, 250);
+        assert!((extra - 1.6).abs() < 1e-9);
+        assert_eq!(rate_to_engine(80, true).1, 1.0);
     }
 
     #[test]

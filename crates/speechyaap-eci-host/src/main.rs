@@ -16,7 +16,7 @@
 
 use std::ffi::{c_int, c_long, c_void, CString};
 use std::io::{BufRead, Write};
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,6 +50,13 @@ static CANCEL: AtomicBool = AtomicBool::new(false);
 /// Set by the end-of-utterance index reply.
 static ENDED: AtomicBool = AtomicBool::new(false);
 static BUF: AtomicPtr<i16> = AtomicPtr::new(std::ptr::null_mut());
+/// When the engine last delivered audio (ms since START).
+static LAST_AUDIO: AtomicU64 = AtomicU64::new(0);
+static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+fn now_ms() -> u64 {
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
 
 fn send_line(line: &str) {
     let _g = OUT.lock().unwrap_or_else(|e| e.into_inner());
@@ -89,6 +96,7 @@ extern "system" fn callback(_h: Hand, msg: c_int, lparam: c_long, _data: *mut c_
         MSG_WAVEFORM => {
             let p = BUF.load(Ordering::SeqCst);
             let n = (lparam.max(0) as usize).min(BUF_SAMPLES);
+            LAST_AUDIO.store(now_ms(), Ordering::SeqCst);
             if !p.is_null() && n > 0 {
                 // SAFETY: the engine filled `n` samples of the buffer it was given.
                 let s = unsafe { std::slice::from_raw_parts(p, n) };
@@ -109,6 +117,8 @@ trait Engine {
     fn set(&mut self, what: char, v: i32);
     fn languages(&mut self) -> Vec<i32>;
     fn set_language(&mut self, dialect: i32) -> bool;
+    /// Deliver audio still on its way after the end of an utterance.
+    fn drain(&mut self) {}
 }
 
 type FnNew = unsafe extern "system" fn() -> Hand;
@@ -251,6 +261,7 @@ impl Engine for Eci {
         let c = to_latin1(text);
         ENDED.store(false, Ordering::SeqCst);
         CANCEL.store(false, Ordering::SeqCst);
+        LAST_AUDIO.store(now_ms(), Ordering::SeqCst);
         unsafe {
             (self.add_text)(self.h, c.as_ptr() as *const c_void);
             if let Some(ix) = self.insert_index.filter(|_| self.buffered) {
@@ -267,8 +278,20 @@ impl Engine for Eci {
         CANCEL.store(false, Ordering::SeqCst);
     }
     fn speaking(&mut self) -> bool {
+        // Window messages drive synthesis (the engine's hidden window).
         pump_messages();
-        unsafe { (self.speaking)(self.h) != 0 }
+        if !self.buffered || self.insert_index.is_none() {
+            return unsafe { (self.speaking)(self.h) != 0 };
+        }
+        // Buffered: eciSpeaking is unreliable there (it can turn false
+        // mid-sentence, or stay true after the end). The index placed after
+        // the text says when all audio has come; as a safety net, an engine
+        // that has been silent for 3 s and says it is idle is done.
+        if ENDED.load(Ordering::SeqCst) {
+            return false;
+        }
+        let quiet = now_ms().saturating_sub(LAST_AUDIO.load(Ordering::SeqCst)) > 3000;
+        !(quiet && unsafe { (self.speaking)(self.h) } == 0)
     }
     fn set(&mut self, what: char, v: i32) {
         if what != 'O' {
@@ -287,6 +310,21 @@ impl Engine for Eci {
                 'O' => (self.copy_voice)(self.h, v, 0),
                 _ => 0,
             };
+        }
+    }
+    fn drain(&mut self) {
+        if !self.buffered {
+            return;
+        }
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_millis(300) {
+            pump_messages();
+            let busy = unsafe { (self.speaking)(self.h) } != 0;
+            let quiet = now_ms().saturating_sub(LAST_AUDIO.load(Ordering::SeqCst)) > 40;
+            if quiet && (!busy || t0.elapsed() > Duration::from_millis(60)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
     fn languages(&mut self) -> Vec<i32> {
@@ -367,7 +405,9 @@ impl Engine for Fake {
             return self.until.is_some_and(|u| Instant::now() < u);
         }
         if self.pending == 0 {
-            return false;
+            // Like the real engine: the end index arrives, speaking stays on.
+            ENDED.store(true, Ordering::SeqCst);
+            return true;
         }
         let n = self.pending.min(256);
         let chunk: Vec<i16> = (0..n)
@@ -493,9 +533,14 @@ fn main() {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        if was_speaking && !engine.speaking() {
+        // Buffered engines report the end with the index after the text
+        // (eciSpeaking can stay true there); the engine's own audio ends
+        // when eciSpeaking turns false.
+        if was_speaking && (!engine.speaking() || ENDED.swap(false, Ordering::SeqCst)) {
+            // The last, partly filled buffer can come just after the end
+            // index (at high speeds): keep the engine running briefly.
+            engine.drain();
             was_speaking = false;
-            ENDED.store(false, Ordering::SeqCst);
             send_line("E");
         }
         if !alive.load(Ordering::SeqCst) && !was_speaking {
