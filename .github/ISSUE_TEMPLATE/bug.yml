@@ -18,7 +18,7 @@ body:
     id: version
     attributes:
       label: System version and Speechyaap version
-      placeholder: "macOS 15, Speechyaap 0.3.0"
+      placeholder: "macOS 15, Speechyaap 0.3.1"
     validations: { required: true }
   - type: input
     id: app

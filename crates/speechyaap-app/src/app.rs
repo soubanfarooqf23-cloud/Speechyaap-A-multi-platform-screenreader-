@@ -816,7 +816,14 @@ impl App {
         if let Some(w) = window {
             let wi = w.info();
             let title = wi.name.clone();
-            let mut t = if title.is_empty() || title == app { app } else { format!("{title}, {app}") };
+            let spoken_app = friendly_app_name(&app);
+            let mut t = if spoken_app.is_empty() || title.to_lowercase().contains(&spoken_app.to_lowercase()) || title.to_lowercase().contains(&app.to_lowercase()) {
+                if title.is_empty() { spoken_app.to_string() } else { title.clone() }
+            } else if title.is_empty() {
+                spoken_app.to_string()
+            } else {
+                format!("{title}, {spoken_app}")
+            };
             // Dialogs: say "dialog" and read their prompt text, as NVDA's
             // Dialog.getDialogText does ("Run dialog, Type the name of a
             // program, folder, document or Internet resource...").
@@ -3305,6 +3312,31 @@ fn event_kind(ev: &AppEvent) -> &'static str {
 /// brailled, logged or loaded into the review cursor.
 pub(crate) fn is_secret(i: &NodeInfo) -> bool {
     i.role == Role::PasswordEdit || i.states.contains(States::PROTECTED)
+}
+
+/// How an application is named aloud: Windows reports program file names
+/// ("WindowsTerminal", "mspaint"); say what people call them. File Explorer
+/// also hosts the desktop and Control Panel, so its name is left out.
+fn friendly_app_name(app: &str) -> &str {
+    match app.to_ascii_lowercase().as_str() {
+        "explorer" | "applicationframehost" | "shellexperiencehost" | "startmenuexperiencehost" | "searchhost" | "searchapp" => "",
+        "windowsterminal" | "openconsole" => "Windows Terminal",
+        "cmd" => "Command Prompt",
+        "powershell" | "pwsh" => "PowerShell",
+        "conhost" => "console",
+        "mspaint" => "Paint",
+        "systemsettings" => "Settings",
+        "msedge" => "Microsoft Edge",
+        "winword" => "Word",
+        "excel" => "Excel",
+        "powerpnt" => "PowerPoint",
+        "outlook" | "olk" => "Outlook",
+        "ms-teams" => "Teams",
+        "calculatorapp" => "Calculator",
+        "code" => "Visual Studio Code",
+        "whatsapp" | "whatsapp.root" => "WhatsApp",
+        _ => app,
+    }
 }
 
 fn is_text_field(i: &NodeInfo) -> bool {

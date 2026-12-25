@@ -5,6 +5,7 @@
 pub mod audio;
 pub mod eci;
 pub mod eci_fix;
+pub mod eci_install;
 pub mod espeak;
 pub mod multi;
 pub mod neural;

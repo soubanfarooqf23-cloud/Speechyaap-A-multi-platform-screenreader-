@@ -348,6 +348,16 @@ impl NodeInfo {
         if is_touch_hint(&self.name) && !self.value.is_empty() {
             self.name.clear();
         }
+        // Window titles and labels that are full paths ("C:\Users\me\Tools\
+        // app.exe") are spoken as the file's name, as Explorer shows it.
+        // Text being edited keeps its paths.
+        if !matches!(self.role, Role::Edit | Role::PasswordEdit | Role::SearchField | Role::ComboBox | Role::Document | Role::Terminal | Role::WebArea) {
+            for s in [&mut self.name, &mut self.description] {
+                if let Some(short) = shorten_paths(s) {
+                    *s = short;
+                }
+            }
+        }
     }
 
     pub fn display_text(&self) -> &str {
@@ -359,6 +369,49 @@ impl NodeInfo {
             &self.description
         }
     }
+}
+
+/// Replace each absolute Windows path in `s` by its last part, without
+/// `.exe`: "Administrator: C:\Windows\system32\cmd.exe" → "Administrator: cmd".
+/// None when there is no such path.
+pub fn shorten_paths(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let is_start = |i: usize| {
+        (i + 2 < b.len() && b[i].is_ascii_alphabetic() && b[i + 1] == b':' && b[i + 2] == b'\\' && (i == 0 || !b[i - 1].is_ascii_alphanumeric()))
+            || (i + 2 < b.len() && b[i] == b'\\' && b[i + 1] == b'\\' && b[i + 2].is_ascii_alphanumeric() && (i == 0 || b[i - 1] == b' '))
+    };
+    if !(0..b.len()).any(is_start) {
+        return None;
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < b.len() {
+        if !is_start(i) {
+            let ch = s[i..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        // The path runs to a separator: ", ", " - ", "|", quotes, brackets, end.
+        let rest = &s[i..];
+        let mut end = rest.len();
+        for pat in [", ", " - ", " — ", "|", "\"", "(", ")", "<", ">", "\n", "\t"] {
+            if let Some(p) = rest.find(pat) {
+                end = end.min(p);
+            }
+        }
+        let path = rest[..end].trim_end();
+        let last = path.trim_end_matches('\\').rsplit('\\').next().unwrap_or(path);
+        let last = if last.len() > 4 && last[last.len() - 4..].eq_ignore_ascii_case(".exe") { &last[..last.len() - 4] } else { last };
+        // "C:\" alone is the drive.
+        if last.len() == 2 && last.ends_with(':') {
+            out.push_str(&format!("{} drive", &last[..1]));
+        } else {
+            out.push_str(last);
+        }
+        i += path.len();
+    }
+    Some(out)
 }
 
 /// Bidirectional and zero-width format characters: never spoken.
@@ -602,6 +655,23 @@ mod humanize_tests {
         assert_eq!(super::mask_secret("p\u{e4}ss"), "\u{2022}".repeat(4));
         assert_eq!(super::mask_secret(""), "");
     }
+    #[test]
+    fn full_paths_in_titles_are_spoken_as_names() {
+        assert_eq!(super::shorten_paths("Administrator: C:\\Windows\\system32\\cmd.exe").as_deref(), Some("Administrator: cmd"));
+        assert_eq!(super::shorten_paths("C:\\ProgramData\\GitHub\\agent\\hosted-compute-agent").as_deref(), Some("hosted-compute-agent"));
+        assert_eq!(super::shorten_paths("C:\\Program Files\\My App\\tool.EXE - Notepad").as_deref(), Some("tool - Notepad"));
+        assert_eq!(super::shorten_paths("Local Disk (C:\\)").as_deref(), Some("Local Disk (C drive)"));
+        assert_eq!(super::shorten_paths("\\\\server\\share\\notes.txt").as_deref(), Some("notes.txt"));
+        assert_eq!(super::shorten_paths("Untitled - Notepad"), None);
+        assert_eq!(super::shorten_paths("ratio 3:\\ x"), None);
+        let mut i = super::NodeInfo { role: super::Role::Window, name: "D:\\a\\Speechyaap\\target\\release\\speechyaap.exe".into(), ..Default::default() };
+        i.tidy();
+        assert_eq!(i.name, "speechyaap");
+        let mut e = super::NodeInfo { role: super::Role::Edit, name: "Address".into(), value: "C:\\Users\\me".into(), ..Default::default() };
+        e.tidy();
+        assert_eq!(e.value, "C:\\Users\\me");
+    }
+
     #[test]
     fn tidy_drops_marks_and_touch_hints() {
         let mut i = super::NodeInfo::new(super::Role::Button, "\u{200e}Ann\u{200e}");

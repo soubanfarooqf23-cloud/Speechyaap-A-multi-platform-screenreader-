@@ -38,6 +38,25 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
 }
 
+/// Windows: Eloquence is the default voice. With no engine set up yet, use
+/// an Eloquence add-on file the user downloaded (such as IBMTTS), copied
+/// into Speechyaap's own folder, so it works without NVDA.
+fn auto_install_eloquence(cfg: &Config) {
+    use speechyaap_speech::eci_install;
+    if !cfg!(windows) || !matches!(cfg.speech.synth.as_str(), "auto" | "eloquence") || !cfg.speech.eci_library.is_empty() {
+        return;
+    }
+    if speechyaap_speech::eci::find_library("").is_some() {
+        return;
+    }
+    if let Some(src) = eci_install::find_addon_file() {
+        match eci_install::install(&src) {
+            Ok(lib) => log::info!("Eloquence installed from {} ({})", src.display(), lib.display()),
+            Err(e) => log::warn!("Eloquence add-on {}: {e}", src.display()),
+        }
+    }
+}
+
 /// Run from a command prompt, print there as a console program would.
 #[cfg(windows)]
 fn attach_parent_console() {
@@ -63,6 +82,23 @@ fn main() {
         cfg.speech.synth = s;
     }
 
+    if let Some(i) = args.iter().position(|a| a == "--install-eloquence") {
+        // speechyaap --install-eloquence [IBMTTS.nvda-addon | folder | eci.dll]
+        let src = args.get(i + 1).filter(|a| !a.starts_with("--")).map(std::path::PathBuf::from)
+            .or_else(speechyaap_speech::eci_install::find_addon_file);
+        let Some(src) = src else {
+            eprintln!("No Eloquence add-on found in Downloads, Desktop or Documents. Give its path: speechyaap --install-eloquence FILE");
+            std::process::exit(1);
+        };
+        match speechyaap_speech::eci_install::install(&src) {
+            Ok(lib) => println!("Eloquence installed from {} into {}", src.display(), lib.parent().unwrap_or(&lib).display()),
+            Err(e) => {
+                eprintln!("Could not install Eloquence: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if let Some(text) = arg_value(&args, "--say") {
         let m = SpeechManager::new(speechyaap_speech::create(&cfg.speech));
         let t0 = Instant::now();
@@ -291,7 +327,7 @@ fn supervise(args: &[String]) {
     let mut over_budget = 0u32;
     loop {
         let mut cmd = std::process::Command::new(&exe);
-        cmd.arg("--worker").args(&passthrough);
+        cmd.arg("--worker").args(&passthrough).env("SPEECHYAAP_PARENT", std::process::id().to_string());
         if restarted {
             cmd.arg("--recovered");
         }
@@ -630,6 +666,7 @@ fn worker(cfg: Config, cfg_path: std::path::PathBuf, cfg_err: Option<String>, ar
     }
     // One Speechyaap at a time: two would read and handle every key twice.
     take_over_running_worker(&Config::default_path());
+    auto_install_eloquence(&cfg);
     let mut synth = speechyaap_speech::create(&cfg.speech);
     if let Some(p) = arg_value(args, "--speech-log") {
         match std::fs::OpenOptions::new().create(true).append(true).open(&p) {
@@ -840,8 +877,68 @@ fn take_over_running_worker(cfg_path: &std::path::Path) {
     let _ = std::fs::write(&pid_file, me.to_string());
 }
 
-#[cfg(not(unix))]
+/// Windows: the same as on macOS and Linux. Speechyaap has no window there,
+/// so starting it twice is easy; two workers would each hook the keyboard and
+/// speak everything twice. The running one is asked to quit (a named event it
+/// waits on), then stopped if it does not, and this one is recorded.
+#[cfg(windows)]
+fn take_over_running_worker(cfg_path: &std::path::Path) {
+    use win::*;
+    let Some(dir) = cfg_path.parent() else { return };
+    let pid_file = dir.join("speechyaap.pid");
+    let me = std::process::id();
+    if let Some(old) = std::fs::read_to_string(&pid_file).ok().and_then(|s| s.trim().parse::<u32>().ok()).filter(|&p| p != 0 && p != me) {
+        let name = speechyaap_platform::windows::system::process_name(old).to_lowercase();
+        if name == "speechyaap" || name == "lumen" {
+            log::warn!("another Speechyaap worker ({old}) is running; asking it to quit");
+            unsafe {
+                let ev = OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, 0, quit_event_name(old).as_ptr());
+                if !ev.is_null() {
+                    SetEvent(ev);
+                    CloseHandle(ev);
+                }
+                let h = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, 0, old);
+                if !h.is_null() {
+                    if WaitForSingleObject(h, 3000) != 0 {
+                        log::warn!("worker {old} did not quit; stopping it");
+                        TerminateProcess(h, 0);
+                        WaitForSingleObject(h, 2000);
+                    }
+                    CloseHandle(h);
+                }
+            }
+        }
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(&pid_file, me.to_string());
+}
+
+#[cfg(not(any(unix, windows)))]
 fn take_over_running_worker(_cfg_path: &std::path::Path) {}
+
+/// Hand-declared kernel32 calls for single-instance and parent watching.
+#[cfg(windows)]
+mod win {
+    pub type Handle = *mut core::ffi::c_void;
+    pub const SYNCHRONIZE: u32 = 0x0010_0000;
+    pub const EVENT_MODIFY_STATE: u32 = 0x0002;
+    pub const PROCESS_TERMINATE: u32 = 0x0001;
+    pub const INFINITE: u32 = 0xFFFF_FFFF;
+    #[link(name = "kernel32")]
+    extern "system" {
+        pub fn CreateEventW(attrs: *const core::ffi::c_void, manual: i32, initial: i32, name: *const u16) -> Handle;
+        pub fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> Handle;
+        pub fn SetEvent(h: Handle) -> i32;
+        pub fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+        pub fn TerminateProcess(h: Handle, code: u32) -> i32;
+        pub fn WaitForSingleObject(h: Handle, ms: u32) -> u32;
+        pub fn WaitForMultipleObjects(n: u32, hs: *const Handle, all: i32, ms: u32) -> u32;
+        pub fn CloseHandle(h: Handle) -> i32;
+    }
+    pub fn quit_event_name(pid: u32) -> Vec<u16> {
+        format!("Local\\speechyaap-quit-{pid}").encode_utf16().chain(Some(0)).collect()
+    }
+}
 
 /// The launcher that started this worker is gone (killed, crashed): quit
 /// too, instead of running on unseen next to the next Speechyaap.
@@ -870,7 +967,36 @@ fn exit_with_parent(tx: mpsc::Sender<AppEvent>, pid_file: Option<std::path::Path
     });
 }
 
-#[cfg(not(unix))]
+/// Windows: quit when the launcher is gone (ended in Task Manager, crashed),
+/// or when a newer Speechyaap asks (see `take_over_running_worker`).
+#[cfg(windows)]
+fn exit_with_parent(tx: mpsc::Sender<AppEvent>, _pid_file: Option<std::path::PathBuf>) {
+    use win::*;
+    let parent = std::env::var("SPEECHYAAP_PARENT").ok().and_then(|s| s.parse::<u32>().ok());
+    let _ = std::thread::Builder::new().name("parent-watch".into()).spawn(move || unsafe {
+        let quit = CreateEventW(std::ptr::null(), 1, 0, quit_event_name(std::process::id()).as_ptr());
+        let parent_h = parent.map(|p| OpenProcess(SYNCHRONIZE, 0, p)).filter(|h| !h.is_null());
+        let mut hs: Vec<Handle> = vec![];
+        if !quit.is_null() {
+            hs.push(quit);
+        }
+        hs.extend(parent_h);
+        if hs.is_empty() {
+            return;
+        }
+        let r = WaitForMultipleObjects(hs.len() as u32, hs.as_ptr(), 0, INFINITE);
+        if r == 0 && !quit.is_null() {
+            log::warn!("a newer Speechyaap is starting; quitting");
+        } else {
+            log::warn!("launcher exited; quitting");
+        }
+        let _ = tx.send(AppEvent::Quit);
+        std::thread::sleep(Duration::from_secs(3));
+        std::process::exit(0);
+    });
+}
+
+#[cfg(not(any(unix, windows)))]
 fn exit_with_parent(_tx: mpsc::Sender<AppEvent>, _pid_file: Option<std::path::PathBuf>) {}
 
 #[cfg(not(unix))]
