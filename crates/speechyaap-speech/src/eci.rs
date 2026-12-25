@@ -144,6 +144,10 @@ pub fn find_library(configured: &str) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("SPEECHYAAP_ECI").or_else(|| std::env::var_os("LUMEN_ECI")).map(PathBuf::from).filter(|p| p.is_file()) {
         return Some(p);
     }
+    // Installed into Speechyaap (from the user's own add-on file).
+    if let Some(p) = crate::eci_install::installed_library() {
+        return Some(p);
+    }
     let (names, roots): (&[&str], Vec<PathBuf>) = if cfg!(windows) {
         let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
         let mut roots = vec![];

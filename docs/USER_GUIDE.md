@@ -35,8 +35,16 @@ With an ECI engine (Eloquence or IBM ViaVoice, for example from NVDA's IBMTTS ad
 plays the engine's sound itself, so speech starts in a few hundredths of a second, stops at once,
 and follows audio ducking and sound split. Rates match NVDA's IBMTTS driver. Every language the
 engine has installed appears in the voice list. Text that is known to crash or confuse these
-engines is fixed before it reaches them. If Speechyaap does not find your engine, set
-`eci_library` to the full path of `eci.dll` (Windows) or `libibmeci.so` (Linux).
+engines is fixed before it reaches them.
+
+**Using an Eloquence add-on file without NVDA (Windows).** Put the add-on file you have (for
+example `IBMTTS-….nvda-addon`) in Downloads, Desktop or Documents and start Speechyaap: it copies
+the engine into its own folder (`%APPDATA%\speechyaap\eloquence`) and speaks with it from then
+on. You can also run `speechyaap --install-eloquence PATH`, where PATH is the add-on file, a
+folder, or `eci.dll`. Speechyaap never downloads or includes the engine. These engines are
+32-bit Windows programs, so they cannot run on a Mac; on a Mac, Eloquence means Apple's voices.
+If Speechyaap does not find your engine, set `eci_library` to the full path of `eci.dll`
+(Windows) or `libibmeci.so` (Linux).
 
 ### Pronunciations
 
