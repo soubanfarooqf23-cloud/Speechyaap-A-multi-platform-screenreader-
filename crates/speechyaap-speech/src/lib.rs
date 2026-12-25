@@ -4,9 +4,11 @@
 
 pub mod audio;
 pub mod eci;
+pub mod eci_fix;
 pub mod espeak;
 pub mod multi;
 pub mod neural;
+pub mod stretch;
 pub mod voices;
 #[cfg(target_os = "macos")]
 pub mod macos;

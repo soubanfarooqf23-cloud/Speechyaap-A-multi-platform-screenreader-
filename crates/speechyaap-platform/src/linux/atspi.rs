@@ -201,7 +201,10 @@ impl Accessible for AtspiNode {
         fnv(&self.bus) ^ fnv(&self.path).rotate_left(1)
     }
 
+    // The body reads the attributes (with early returns); tidy runs on every result.
+    #[allow(clippy::redundant_closure_call)]
     fn info(&self) -> NodeInfo {
+        let mut info = (|| -> NodeInfo {
         let role_n: u32 = self.call(ACC, "GetRole", &()).unwrap_or(0);
         let states: Vec<u32> = self.call(ACC, "GetState", &()).unwrap_or_default();
         let attrs: HashMap<String, String> = self.call(ACC, "GetAttributes", &()).unwrap_or_default();
@@ -282,6 +285,9 @@ impl Accessible for AtspiNode {
                 info.url = uri;
             }
         }
+        info
+        })();
+        info.tidy();
         info
     }
 

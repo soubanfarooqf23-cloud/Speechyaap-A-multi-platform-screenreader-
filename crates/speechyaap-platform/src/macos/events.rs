@@ -67,6 +67,24 @@ extern "C" fn observer_cb(_obs: AXObserverRef, element: AXUIElementRef, notifica
         {
             return;
         }
+        if let Some(path) = std::env::var_os("SPEECHYAAP_EVENT_DEBUG") {
+            // Diagnostics: event names, roles and text lengths only (no
+            // content), so a dump of a chat or terminal reveals nothing.
+            use std::io::Write as _;
+            static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            let t0 = *T0.get_or_init(Instant::now);
+            let t = Instant::now();
+            let role = source.role_str();
+            let vlen = if matches!(name.as_str(), "AXValueChanged" | "AXSelectedTextChanged") {
+                source.get("AXNumberOfCharacters").and_then(|c| c.as_i64()).unwrap_or(-1)
+            } else {
+                -1
+            };
+            let cost = t.elapsed().as_micros();
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = writeln!(f, "{:>8} ms pid {pid} {name} {role} chars:{vlen} ({cost} us)", t0.elapsed().as_millis());
+            }
+        }
         let node: Node = Arc::new(source);
         let ev = match name.as_str() {
             "AXFocusedUIElementChanged" => {

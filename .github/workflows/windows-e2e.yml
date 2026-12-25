@@ -1,0 +1,38 @@
+# Real Windows desktop test: Speechyaap with its keyboard hook and UI
+# Automation in Notepad and the Command Prompt (ci/windows-e2e.ps1).
+# The report is also pushed to the ci-results/windows-e2e branch.
+name: windows e2e
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, develop, "fix/**", "feature/**"]
+permissions:
+  contents: write
+jobs:
+  e2e:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p speechyaap-app -p speechyaap-eci-host
+      - name: End-to-end on the desktop
+        id: e2e
+        shell: pwsh
+        continue-on-error: true
+        run: ci/windows-e2e.ps1 -Exe target\release\speechyaap.exe -Out windows-e2e-report.txt
+      - name: Publish the report
+        if: always()
+        shell: bash
+        run: |
+          git config user.name "speechyaap-ci"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          mkdir -p /tmp/r && cp windows-e2e-report.txt /tmp/r/ 2>/dev/null || echo "no report" > /tmp/r/windows-e2e-report.txt
+          echo "${GITHUB_SHA} ${GITHUB_REF_NAME} outcome=${{ steps.e2e.outcome }}" > /tmp/r/commit.txt
+          git checkout --orphan ci-results-tmp
+          git rm -rfq . && git clean -fdq
+          cp /tmp/r/* .
+          git add windows-e2e-report.txt commit.txt
+          git commit -qm "Windows e2e report for ${GITHUB_SHA}"
+          git push -f origin HEAD:ci-results/windows-e2e
+      - if: steps.e2e.outcome == 'failure'
+        run: exit 1

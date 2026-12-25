@@ -400,3 +400,69 @@ pub fn set_screen_reader_flag(on: bool) -> bool {
         prev.as_bool()
     }
 }
+
+/// Test driver (as on macOS): sends *unmarked* key events, so Speechyaap's own
+/// keyboard hook treats them exactly like physical key presses. Items
+/// separated by `|`: `key:<gesture>` (speechyaap = Caps Lock), `type:<text>`,
+/// `sleep:<ms>`.
+pub fn send_test_keys(spec: &str) -> Result<(), String> {
+    fn key(vk: u16, ext: bool, up: bool) -> INPUT {
+        let mut flags = KEYBD_EVENT_FLAGS(0);
+        if up {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        if ext {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
+    }
+    fn unicode(c: u16, up: bool) -> INPUT {
+        let mut flags = KEYEVENTF_UNICODE;
+        if up {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: c, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
+    }
+    let send = |v: &[INPUT]| unsafe {
+        SendInput(v, std::mem::size_of::<INPUT>() as i32);
+    };
+    for item in spec.split('|') {
+        let (kind, arg) = item.split_once(':').ok_or_else(|| format!("bad item {item}"))?;
+        match kind {
+            "sleep" => std::thread::sleep(Duration::from_millis(arg.parse().unwrap_or(100))),
+            "type" => {
+                for c in arg.encode_utf16() {
+                    send(&[unicode(c, false)]);
+                    send(&[unicode(c, true)]);
+                    std::thread::sleep(Duration::from_millis(35));
+                }
+            }
+            "key" => {
+                let g: Gesture = arg.parse()?;
+                let (vk, ext) = vk_for(g.key).ok_or_else(|| format!("no virtual key for {arg}"))?;
+                let mut mods: Vec<u16> = [(Mods::CTRL, VK_CONTROL), (Mods::ALT, VK_MENU), (Mods::SHIFT, VK_SHIFT), (Mods::META, VK_LWIN)]
+                    .iter()
+                    .filter(|(m, _)| g.mods.has(*m))
+                    .map(|(_, v)| v.0)
+                    .collect();
+                if g.mods.has(Mods::SPEECHYAAP) {
+                    mods.insert(0, VK_CAPITAL.0);
+                }
+                for m in &mods {
+                    send(&[key(*m, false, false)]);
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                send(&[key(vk, ext, false)]);
+                std::thread::sleep(Duration::from_millis(25));
+                send(&[key(vk, ext, true)]);
+                for m in mods.iter().rev() {
+                    std::thread::sleep(Duration::from_millis(25));
+                    send(&[key(*m, false, true)]);
+                }
+            }
+            other => return Err(format!("unknown item {other}")),
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    Ok(())
+}
