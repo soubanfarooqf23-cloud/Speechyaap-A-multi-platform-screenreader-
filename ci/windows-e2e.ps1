@@ -43,7 +43,9 @@ $report.Add("selftest: $st")
 if ($st -notmatch " 0 failed") { $fail = 1 }
 
 # --- start the screen reader
-$proc = Start-Process -FilePath $Exe -ArgumentList @("--speech-log", $Log, "--exit-after", "300", "--config", $Cfg) -PassThru
+$env:SPEECHYAAP_LATENCY = "1"
+$ErrLog = Join-Path $Work "stderr.log"
+$proc = Start-Process -FilePath $Exe -ArgumentList @("--speech-log", $Log, "--exit-after", "900", "--config", $Cfg) -PassThru -RedirectStandardError $ErrLog
 Start-Sleep -Seconds 5
 if ((Get-Item $Log).Length -gt 0) { $report.Add("PASS: starts and speaks") } else { $report.Add("FAIL: starts and speaks (nothing logged)"); $fail = 1 }
 $startup = (Get-Content $Log | Select-Object -First 3) -join " | "
@@ -99,6 +101,59 @@ Start-Sleep -Seconds 2
 Check "cmd-history" "echo speechyaap rocks" "Command Prompt: Up arrow reads the recalled command"
 Stop-Process -Id $cmd.Id -Force -ErrorAction SilentlyContinue
 
+# --- Switching between applications: each must be named, not a fixed path
+function Switch-Check([string]$name, [scriptblock]$start, [string]$pattern) {
+    Mark "app-$name"
+    $p = & $start
+    Start-Sleep -Seconds 4
+    $script:report.Add("front window ($name): $(Front)")
+    $t = Section "app-$name"
+    $script:report.Add("  heard ($name): $($t -replace "`n", ' | ')")
+    if ($t -match $pattern) { $script:report.Add("PASS: switching to $name names it") }
+    else { $script:report.Add("FAIL: switching to $name names it"); $script:fail = 1 }
+    if ($t -match '[A-Za-z]:\\[^ |]*\\') { $script:report.Add("FAIL: $name read a full path"); $script:fail = 1 }
+    return $p
+}
+$apps = @()
+$apps += Switch-Check "explorer" { Start-Process explorer.exe -ArgumentList $env:USERPROFILE -PassThru } "(?i)runneradmin|explorer|folder|items"
+$apps += Switch-Check "notepad2" { Start-Process notepad -PassThru } "(?i)notepad"
+$apps += Switch-Check "settings" { Start-Process "ms-settings:" -PassThru } "(?i)settings"
+$apps += Switch-Check "control" { Start-Process control.exe -PassThru } "(?i)control panel"
+$apps += Switch-Check "wordpad-or-paint" { Start-Process mspaint -PassThru } "(?i)paint"
+Get-Process notepad, mspaint, SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force
+(New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() }
+Start-Sleep -Seconds 2
+
+# --- Staying responsive: a window floods output while we type elsewhere
+Mark "flood-start"
+$flood = Start-Process cmd.exe -ArgumentList "/c", "for /L %i in (1,1,2000000) do @echo flooding line %i" -PassThru
+Start-Sleep -Seconds 3
+$np3 = Start-Process notepad -PassThru
+Start-Sleep -Seconds 3
+$missed = 0; $tries = 0
+$t0 = Get-Date
+while (((Get-Date) - $t0).TotalSeconds -lt 120) {
+    $tries++
+    $c = [char](97 + ($tries % 26))
+    Mark "flood-$tries"
+    Keys "type:$c"
+    Start-Sleep -Milliseconds 700
+    $heard = Section "flood-$tries"
+    if ($heard -notmatch "(?m)^$c$") { $missed++ }
+    if ($proc.HasExited) { $report.Add("FAIL: Speechyaap exited during the flood (code $($proc.ExitCode))"); $fail = 1; break }
+}
+$report.Add("flood: $missed of $tries typed letters were not echoed within 0.7 s")
+if ($missed -le [math]::Max(2, $tries / 20)) { $report.Add("PASS: stays responsive while another window floods output") } else { $report.Add("FAIL: stays responsive while another window floods output"); $fail = 1 }
+Stop-Process -Id $flood.Id -Force -ErrorAction SilentlyContinue
+Get-Process conhost -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -gt $t0.AddSeconds(-10) } | Out-Null
+Mark "after-flood"
+Keys "type:z"
+Start-Sleep -Seconds 1
+Check "after-flood" "(?m)^z$" "still echoes after the flood stops"
+$sp = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+if ($sp) { $report.Add("speechyaap: cpu $([math]::Round($sp.CPU,1)) s, memory $([math]::Round($sp.WorkingSet64/1MB)) MB, threads $($sp.Threads.Count)") }
+Stop-Process -Id $np3.Id -Force -ErrorAction SilentlyContinue
+
 # --- quit
 Mark "quit"
 Keys "key:speechyaap+q"
@@ -106,6 +161,8 @@ Start-Sleep -Seconds 3
 if (-not $proc.HasExited) { $report.Add("note: still running after speechyaap+q; stopping"); Stop-Process -Id $proc.Id -Force }
 Get-Process speechyaap -ErrorAction SilentlyContinue | Stop-Process -Force
 
+$report.Add("----- stderr (latency, warnings) -----")
+if (Test-Path $ErrLog) { Get-Content $ErrLog | Select-String -Pattern "latency: |WARN|ERROR|panic|slow" | Select-Object -Last 400 | ForEach-Object { $report.Add($_.Line) } }
 $report.Add("----- spoken by Speechyaap -----")
 foreach ($l in Get-Content $Log) { $report.Add($l) }
 $report | Set-Content $Out
