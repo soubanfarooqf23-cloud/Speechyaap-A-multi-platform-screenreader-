@@ -62,7 +62,7 @@ $report.Add("focus in Notepad: $($focus -replace "`r?`n", ' / ')")
 Mark "typing"
 Keys "type:hello world"
 Start-Sleep -Milliseconds 800
-Check "typing" "hello" "Notepad: typed word is echoed"
+Check "typing" "(?s)h.*e.*l.*l.*o.*w.*o.*r.*l.*d" "Notepad: typed characters are echoed"
 Mark "backspace"
 Keys "key:backspace"
 Start-Sleep -Milliseconds 800

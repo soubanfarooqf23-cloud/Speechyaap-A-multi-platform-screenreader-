@@ -1,0 +1,23 @@
+# Publishes a draft release made by the release workflow. Push a tag named
+# publish-vX.Y.Z (after the vX.Y.Z packages are built and checked) to make
+# release vX.Y.Z public and the latest one.
+name: publish release
+on:
+  push:
+    tags: ["publish-v*"]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Publish the draft
+        run: |
+          tag=${GITHUB_REF_NAME#publish-}
+          gh release view "$tag" --json isDraft,assets --jq '"draft=\(.isDraft) assets=\(.assets|length)"'
+          test "$(gh release view "$tag" --json assets --jq '.assets|length')" -ge 5
+          gh release edit "$tag" --draft=false --latest
+          gh release view "$tag" --json isDraft,url --jq '"draft=\(.isDraft) \(.url)"'
