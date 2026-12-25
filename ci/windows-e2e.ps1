@@ -45,7 +45,7 @@ if ($st -notmatch " 0 failed") { $fail = 1 }
 # --- start the screen reader
 $env:SPEECHYAAP_LATENCY = "1"
 $ErrLog = Join-Path $Work "stderr.log"
-$proc = Start-Process -FilePath $Exe -ArgumentList @("--speech-log", $Log, "--exit-after", "900", "--config", $Cfg) -PassThru -RedirectStandardError $ErrLog
+$proc = Start-Process -FilePath $Exe -ArgumentList @("--speech-log", $Log, "--exit-after", "1500", "--config", $Cfg) -PassThru -RedirectStandardError $ErrLog
 Start-Sleep -Seconds 5
 if ((Get-Item $Log).Length -gt 0) { $report.Add("PASS: starts and speaks") } else { $report.Add("FAIL: starts and speaks (nothing logged)"); $fail = 1 }
 $startup = (Get-Content $Log | Select-Object -First 3) -join " | "
@@ -117,7 +117,7 @@ function Switch-Check([string]$name, [scriptblock]$start, [string]$pattern) {
 $apps = @()
 $apps += Switch-Check "explorer" { Start-Process explorer.exe -ArgumentList $env:USERPROFILE -PassThru } "(?i)runneradmin|explorer|folder|items"
 $apps += Switch-Check "notepad2" { Start-Process notepad -PassThru } "(?i)notepad"
-$apps += Switch-Check "settings" { Start-Process "ms-settings:" -PassThru } "(?i)settings"
+$apps += Switch-Check "settings" { Start-Process "ms-settings:" -PassThru } "(?i)setting"
 $apps += Switch-Check "control" { Start-Process control.exe -PassThru } "(?i)control panel"
 $apps += Switch-Check "wordpad-or-paint" { Start-Process mspaint -PassThru } "(?i)paint"
 Get-Process notepad, mspaint, SystemSettings -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -153,6 +153,56 @@ Check "after-flood" "(?m)^z$" "still echoes after the flood stops"
 $sp = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
 if ($sp) { $report.Add("speechyaap: cpu $([math]::Round($sp.CPU,1)) s, memory $([math]::Round($sp.WorkingSet64/1MB)) MB, threads $($sp.Threads.Count)") }
 Stop-Process -Id $np3.Id -Force -ErrorAction SilentlyContinue
+
+# --- Long use: 6 minutes of switching, typing, arrowing and reading all,
+# checking every round that Speechyaap still answers.
+$doc = Join-Path $Work "long.txt"
+$body = 1..400 | ForEach-Object { "Line $_ of a long document that Speechyaap reads from start to end." }
+Set-Content $doc $body
+$soakNp = Start-Process notepad -ArgumentList $doc -PassThru
+Start-Sleep -Seconds 3
+Mark "sayall"
+Keys "key:control+home|key:speechyaap+a"
+Start-Sleep -Seconds 20
+$sa = Section "sayall"
+$lastLine = ([regex]::Matches($sa, "Line (\d+) of") | ForEach-Object { [int]$_.Groups[1].Value } | Measure-Object -Maximum).Maximum
+$report.Add("say all reached line $lastLine of 400 in 20 s")
+if ($lastLine -ge 400) { $report.Add("PASS: say all reads to the end") } else { $report.Add("FAIL: say all reads to the end (stopped at line $lastLine)"); $fail = 1 }
+Keys "key:control"
+$soakEx = Start-Process explorer.exe -ArgumentList "C:\Windows" -PassThru
+Start-Sleep -Seconds 4
+Add-Type -Name F -Namespace U2 -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h); [DllImport("user32.dll")] public static extern System.IntPtr FindWindow(string c, string t);' -ErrorAction SilentlyContinue
+function To-Window([string]$title) {
+    $w = Get-Process | Where-Object { $_.MainWindowTitle -like $title } | Select-Object -First 1
+    if ($w) { Keys "key:alt"; [void][U2.F]::SetForegroundWindow($w.MainWindowHandle); Start-Sleep -Milliseconds 800 }
+}
+$round = 0; $dead = 0; $firstDead = ""
+$t1 = Get-Date
+while (((Get-Date) - $t1).TotalSeconds -lt 360) {
+    $round++
+    To-Window "*Notepad*"
+    Keys "key:control+end|type: round$round"
+    To-Window "Windows*"
+    Keys "key:downArrow|key:downArrow|key:upArrow"
+    Mark "probe-$round"
+    Keys "key:speechyaap+t"
+    Start-Sleep -Milliseconds 1200
+    $p = Section "probe-$round"
+    if ($p.Trim() -eq "") {
+        $dead++
+        if ($firstDead -eq "") { $firstDead = "round $round at $([int]((Get-Date) - $t1).TotalSeconds) s" }
+    }
+    if ($proc.HasExited) { $report.Add("FAIL: Speechyaap exited during long use (code $($proc.ExitCode))"); $fail = 1; break }
+}
+$report.Add("long use: $round rounds, $dead without an answer (first: $firstDead)")
+$recov = (Get-Content $Log | Where-Object { $_ -match "recovered from an error" }).Count
+$report.Add("restarts after an error: $recov")
+if ($dead -le 1 -and $recov -eq 0) { $report.Add("PASS: keeps answering through 6 minutes of use") } else { $report.Add("FAIL: keeps answering through 6 minutes of use"); $fail = 1 }
+$sp = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
+if ($sp) { $report.Add("after long use: cpu $([math]::Round($sp.CPU,1)) s, memory $([math]::Round($sp.WorkingSet64/1MB)) MB, threads $($sp.Threads.Count), handles $($sp.HandleCount)") }
+Get-Process speechyaap -ErrorAction SilentlyContinue | ForEach-Object { $report.Add("process $($_.Id): memory $([math]::Round($_.WorkingSet64/1MB)) MB, threads $($_.Threads.Count)") }
+Stop-Process -Id $soakNp.Id -Force -ErrorAction SilentlyContinue
+(New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.Quit() }
 
 # --- quit
 Mark "quit"

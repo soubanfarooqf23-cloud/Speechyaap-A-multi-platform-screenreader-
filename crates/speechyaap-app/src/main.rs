@@ -38,6 +38,25 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
 }
 
+/// Windows: Eloquence is the default voice. With no engine set up yet, use
+/// an Eloquence add-on file the user downloaded (such as IBMTTS), copied
+/// into Speechyaap's own folder, so it works without NVDA.
+fn auto_install_eloquence(cfg: &Config) {
+    use speechyaap_speech::eci_install;
+    if !cfg!(windows) || !matches!(cfg.speech.synth.as_str(), "auto" | "eloquence") || !cfg.speech.eci_library.is_empty() {
+        return;
+    }
+    if speechyaap_speech::eci::find_library("").is_some() {
+        return;
+    }
+    if let Some(src) = eci_install::find_addon_file() {
+        match eci_install::install(&src) {
+            Ok(lib) => log::info!("Eloquence installed from {} ({})", src.display(), lib.display()),
+            Err(e) => log::warn!("Eloquence add-on {}: {e}", src.display()),
+        }
+    }
+}
+
 /// Run from a command prompt, print there as a console program would.
 #[cfg(windows)]
 fn attach_parent_console() {
@@ -63,6 +82,23 @@ fn main() {
         cfg.speech.synth = s;
     }
 
+    if let Some(i) = args.iter().position(|a| a == "--install-eloquence") {
+        // speechyaap --install-eloquence [IBMTTS.nvda-addon | folder | eci.dll]
+        let src = args.get(i + 1).filter(|a| !a.starts_with("--")).map(std::path::PathBuf::from)
+            .or_else(speechyaap_speech::eci_install::find_addon_file);
+        let Some(src) = src else {
+            eprintln!("No Eloquence add-on found in Downloads, Desktop or Documents. Give its path: speechyaap --install-eloquence FILE");
+            std::process::exit(1);
+        };
+        match speechyaap_speech::eci_install::install(&src) {
+            Ok(lib) => println!("Eloquence installed from {} into {}", src.display(), lib.parent().unwrap_or(&lib).display()),
+            Err(e) => {
+                eprintln!("Could not install Eloquence: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if let Some(text) = arg_value(&args, "--say") {
         let m = SpeechManager::new(speechyaap_speech::create(&cfg.speech));
         let t0 = Instant::now();
@@ -630,6 +666,7 @@ fn worker(cfg: Config, cfg_path: std::path::PathBuf, cfg_err: Option<String>, ar
     }
     // One Speechyaap at a time: two would read and handle every key twice.
     take_over_running_worker(&Config::default_path());
+    auto_install_eloquence(&cfg);
     let mut synth = speechyaap_speech::create(&cfg.speech);
     if let Some(p) = arg_value(args, "--speech-log") {
         match std::fs::OpenOptions::new().create(true).append(true).open(&p) {
