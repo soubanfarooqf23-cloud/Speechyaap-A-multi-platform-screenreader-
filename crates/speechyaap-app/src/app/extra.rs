@@ -228,7 +228,7 @@ impl App {
     /// Terminals: speak output that was not typed by the user (NVDA's
     /// dynamic content changes), and remember it for recent messages.
     pub(super) fn extra_text_changed(&mut self, info: &NodeInfo, old: &TextSnapshot, new: &TextSnapshot) {
-        if !self.cfg.general.report_dynamic_content || !(info.role == Role::Terminal || is_terminal(&self.app_name)) {
+        if !self.cfg.general.report_dynamic_content || self.own_console || !(info.role == Role::Terminal || is_terminal(&self.app_name)) {
             return;
         }
         // Common prefix: what was appended or redrawn at the end.

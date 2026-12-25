@@ -49,6 +49,9 @@ if ((Get-Item $Log).Length -gt 0) { $report.Add("PASS: starts and speaks") } els
 $startup = (Get-Content $Log | Select-Object -First 3) -join " | "
 $report.Add("startup said: $startup")
 
+$loops = (Get-Content $Log | Where-Object { $_ -match "SPEAK:" }).Count
+if ($loops -eq 0) { $report.Add("PASS: does not read its own console output") } else { $report.Add("FAIL: read its own console output $loops times"); $fail = 1 }
+
 # --- Notepad: typing echo, deletion, arrows, title
 Mark "notepad"
 $np = Start-Process notepad -PassThru
@@ -67,7 +70,7 @@ Keys "key:home|sleep:300|key:rightArrow"
 Start-Sleep -Milliseconds 800
 Check "left" "^e$|\be\b" "Notepad: right arrow reads the next character"
 Mark "line"
-Keys "key:speechyaap+upArrow"
+Keys "key:speechyaap+l"
 Start-Sleep -Milliseconds 800
 Check "line" "hello worl" "Notepad: read current line"
 Mark "title"

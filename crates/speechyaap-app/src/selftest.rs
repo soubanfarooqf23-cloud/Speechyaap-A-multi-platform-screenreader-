@@ -1136,6 +1136,19 @@ pub fn run(audible: Option<Box<dyn Synth>>) -> Report {
     term.set_text(&buf, buf.len());
     let s = tstep(&mut app, AppEvent::ValueChanged(term.clone()));
     expect("terminal: Tab completion reads what it added", s, &|t| t.contains("short") && !t.contains("git status"));
+    // Speechyaap's own console window: its output is never read back.
+    let console = node(Role::Window, "C:\\Tools\\speechyaap.exe");
+    let cterm = console.add(node(Role::Terminal, "shell"));
+    cterm.set_text("SPEAK: hello\n", 13);
+    *platform.focus.lock().unwrap() = Some(cterm.clone());
+    step(&mut app, AppEvent::Foreground { window: Some(console.clone()), app: "WindowsTerminal".into() });
+    step(&mut app, AppEvent::Focus(cterm.clone()));
+    std::thread::sleep(Duration::from_millis(300));
+    cterm.set_text("SPEAK: hello\nSPEAK: hello again\n", 33);
+    let s = tstep(&mut app, AppEvent::ValueChanged(cterm.clone()));
+    expect("terminal: Speechyaap's own console is not read back", vec![format!("[{}]", s.join(" "))], &|t| t == "[]");
+    *platform.focus.lock().unwrap() = Some(term.clone());
+    step(&mut app, AppEvent::Foreground { window: Some(window.clone()), app: "Terminal".into() });
     // Focus on a terminal with a long scrollback: just the current line.
     let mut big = String::new();
     for i in 0..400 {

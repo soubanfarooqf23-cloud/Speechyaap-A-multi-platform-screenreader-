@@ -110,6 +110,8 @@ pub struct App {
     /// burst and when it began. Read once when it settles.
     term_pending: Option<(Option<TextSnapshot>, Instant)>,
     term_check: Option<Instant>,
+    /// The front terminal window shows Speechyaap itself.
+    own_console: bool,
     /// Auto focus mode: Up/Down in a text field entered from browse mode;
     /// when the caret could not move, the key leaves the field (JAWS).
     edge_check: Option<(Instant, bool, usize)>,
@@ -241,6 +243,7 @@ impl App {
             edit_check: None,
             term_pending: None,
             term_check: None,
+            own_console: false,
             edge_check: None,
             auto_field: false,
             quiet_focus: None,
@@ -805,6 +808,10 @@ impl App {
             return;
         }
         self.dialog_window = window.as_ref().is_some_and(|w| matches!(w.info().role, Role::Dialog | Role::Alert));
+        // A terminal showing Speechyaap's own console (its log, or the
+        // capture voice): reading that output would read it again forever.
+        self.own_console = extra::is_terminal(&self.app_name)
+            && window.as_ref().is_some_and(|w| w.info().name.to_lowercase().contains("speechyaap"));
         if let Some(w) = window {
             let wi = w.info();
             let title = wi.name.clone();
@@ -1509,7 +1516,7 @@ impl App {
         let Some(f) = self.focus.clone() else { return };
         let Some(new) = f.text() else { return };
         let info = f.info();
-        if let Some(old) = old.filter(|o| o.text != new.text || o.caret != new.caret) {
+        if let Some(old) = old.filter(|o| !self.own_console && (o.text != new.text || o.caret != new.caret)) {
             let recall = self.last_key.is_some_and(|(g, t)| t.elapsed() < Duration::from_millis(900) && is_line_recall(&g));
             if recall {
                 // History (Up/Down, control+P/N/R) or completion (Tab): the
