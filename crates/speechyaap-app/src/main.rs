@@ -466,6 +466,41 @@ fn worker(cfg: Config, cfg_path: std::path::PathBuf, cfg_err: Option<String>, ar
         return 0;
     }
     #[cfg(target_os = "macos")]
+    if let Some(pid) = arg_value(args, "--dump-pid").and_then(|p| p.parse::<i32>().ok()) {
+        // Like --dump-tree, for an app in the background (no focus change),
+        // with the time each node's info and children took to read.
+        use speechyaap_core::model::Node;
+        let app: Node = std::sync::Arc::new(speechyaap_platform::macos::ax::application(pid));
+        let mut lines = vec![];
+        fn walk(n: &Node, depth: usize, lines: &mut Vec<String>, budget: &mut usize, total: &mut u128) {
+            if *budget == 0 || depth > 40 {
+                return;
+            }
+            *budget -= 1;
+            let t = Instant::now();
+            let i = n.info();
+            let ti = t.elapsed().as_micros();
+            let t = Instant::now();
+            let kids = n.children();
+            let tk = t.elapsed().as_micros();
+            *total += ti + tk;
+            lines.push(format!(
+                "{}{:?} [{}] name:{} value:{} desc:{} states:{:#x} kids:{} info:{}us kids:{}us",
+                "  ".repeat(depth), i.role, i.role_text, i.name.chars().count(), i.value.chars().count(),
+                i.description.chars().count(), i.states.0, kids.len(), ti, tk
+            ));
+            for k in kids.iter().take(80) {
+                walk(k, depth + 1, lines, budget, total);
+            }
+        }
+        let (mut budget, mut total) = (4000, 0u128);
+        let t = Instant::now();
+        walk(&app, 0, &mut lines, &mut budget, &mut total);
+        lines.push(format!("nodes: {} wall: {} ms ax: {} ms", 4000 - budget, t.elapsed().as_millis(), total / 1000));
+        let _ = std::fs::write(arg_value(args, "--out").unwrap_or_else(|| "/dev/stdout".into()), lines.join("\n"));
+        return 0;
+    }
+    #[cfg(target_os = "macos")]
     if let Some(out) = arg_value(args, "--call-check") {
         // Is a video call open in Chrome? (yes/no only; titles not stored)
         let pid = std::process::Command::new("/usr/bin/pgrep").args(["-x", "Google Chrome"]).output().ok().and_then(|o| String::from_utf8(o.stdout).ok()).and_then(|s| s.lines().next().and_then(|l| l.trim().parse::<i32>().ok()));
