@@ -496,6 +496,32 @@ fn worker(cfg: Config, cfg_path: std::path::PathBuf, cfg_err: Option<String>, ar
         let (mut budget, mut total) = (4000, 0u128);
         let t = Instant::now();
         walk(&app, 0, &mut lines, &mut budget, &mut total);
+        // Descriptions shared by 3+ nodes are the app's own UI text (hints),
+        // never a person's content: list those so verbose hints can be found.
+        fn descs(n: &Node, depth: usize, m: &mut std::collections::HashMap<String, usize>) {
+            if depth > 30 {
+                return;
+            }
+            let d = n.info().description;
+            if !d.is_empty() {
+                *m.entry(d).or_default() += 1;
+            }
+            for k in n.children().iter().take(80) {
+                descs(k, depth + 1, m);
+            }
+        }
+        let mut m = Default::default();
+        descs(&app, 0, &mut m);
+        if let Some(w) = app.children().into_iter().find(|k| k.info().role == speechyaap_core::model::Role::Window) {
+            for _ in 0..3 {
+                let t = Instant::now();
+                let b = speechyaap_core::browse::BrowseBuffer::build(&w);
+                lines.push(format!("browse build: {} items in {} ms", b.items.len(), t.elapsed().as_millis()));
+            }
+        }
+        for (d, c) in m.iter().filter(|(_, c)| **c >= 3) {
+            lines.push(format!("shared description x{c}: {d}"));
+        }
         lines.push(format!("nodes: {} wall: {} ms ax: {} ms", 4000 - budget, t.elapsed().as_millis(), total / 1000));
         let _ = std::fs::write(arg_value(args, "--out").unwrap_or_else(|| "/dev/stdout".into()), lines.join("\n"));
         return 0;

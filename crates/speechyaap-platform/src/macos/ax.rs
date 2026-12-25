@@ -331,6 +331,7 @@ impl Accessible for MacNode {
     }
 
     fn info(&self) -> NodeInfo {
+        let mut info = (|| -> NodeInfo {
         let v = self.bulk();
         let s = |i: usize| v[i].as_ref().map(|c| c.to_text()).unwrap_or_default();
         let b = |i: usize| v[i].as_ref().and_then(|c| c.as_bool());
@@ -530,6 +531,9 @@ impl Accessible for MacNode {
         if role == Role::MenuItem {
             info.shortcut = cmd_shortcut(&s(I_CMDCHAR), v[I_CMDMODS].as_ref().and_then(|c| c.as_i64()));
         }
+        info
+        })();
+        info.tidy();
         info
     }
 

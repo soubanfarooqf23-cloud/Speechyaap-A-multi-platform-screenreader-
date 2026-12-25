@@ -238,6 +238,7 @@ impl Accessible for UiaNode {
     }
 
     fn info(&self) -> NodeInfo {
+        let mut info = (|| -> NodeInfo {
         ensure_com();
         let Some(u) = uia() else { return NodeInfo::default() };
         let c = if self.cached {
@@ -401,6 +402,9 @@ impl Accessible for UiaNode {
         if let Ok(r) = unsafe { c.CachedBoundingRectangle() } {
             info.bounds = Some(Rect { x: r.left as f64, y: r.top as f64, w: (r.right - r.left) as f64, h: (r.bottom - r.top) as f64 });
         }
+        info
+        })();
+        info.tidy();
         info
     }
 

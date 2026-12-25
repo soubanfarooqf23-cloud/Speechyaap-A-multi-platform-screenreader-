@@ -202,6 +202,7 @@ impl Accessible for AtspiNode {
     }
 
     fn info(&self) -> NodeInfo {
+        let mut info = (|| -> NodeInfo {
         let role_n: u32 = self.call(ACC, "GetRole", &()).unwrap_or(0);
         let states: Vec<u32> = self.call(ACC, "GetState", &()).unwrap_or_default();
         let attrs: HashMap<String, String> = self.call(ACC, "GetAttributes", &()).unwrap_or_default();
@@ -282,6 +283,9 @@ impl Accessible for AtspiNode {
                 info.url = uri;
             }
         }
+        info
+        })();
+        info.tidy();
         info
     }
 
