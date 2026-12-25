@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, name: macos }
+          - { os: macos-15, name: macos }
           - { os: windows-latest, name: windows-x64 }
           # The oldest supported Ubuntu, so the program also runs on older systems.
           - { os: ubuntu-22.04, name: linux-x86_64 }
