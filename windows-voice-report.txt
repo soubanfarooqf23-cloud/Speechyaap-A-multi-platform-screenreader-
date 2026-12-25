@@ -1,0 +1,314 @@
+sound devices: 
+audio service: Running
+voice: 19:47:36.123 INFO  speechyaap_speech: speech: using sapi5 ()
+say all progress every 10 s: 120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120
+PASS: say all with the real voice reads to the end
+typing and checks: 74 rounds, 0 without an answer
+PASS: keeps answering with the real voice
+restarts after an error: 0
+process 1940: cpu 4.2 s, memory 16 MB, threads 19
+process 9616: cpu 0 s, memory 9 MB, threads 4
+----- stderr -----
+19:47:36.033 WARN  speechyaap_speech: neural voice unavailable: no audio output device
+19:47:36.123 INFO  speechyaap_speech: speech: using sapi5 ()
+----- spoken -----
+Speechyaap started
+Create Shortcut
+Type the location of the item:, edit, ound3ound4ound5ound6ound7ound8ound9ound10ound11ound12ound13ound14ound15ound16ound17ound18ound19ound20ound21ound22ound23ound24ound25ound26ound27ound28ound29ound30ound31ound32ound33ound34ound35ound36ound37ound38ound39ound40ound41ound42ound43ound44ound45ound46o2
+long.txt - Notepad
+Text Editor, document, Line 1 is read aloud.
+=== sayall
+Line 1 is read aloud.
+Line 2 is read aloud.
+Line 3 is read aloud.
+Line 4 is read aloud.
+Line 5 is read aloud.
+Line 6 is read aloud.
+Line 7 is read aloud.
+Line 8 is read aloud.
+Line 9 is read aloud.
+Line 10 is read aloud.
+Line 11 is read aloud.
+Line 12 is read aloud.
+Line 13 is read aloud.
+Line 14 is read aloud.
+Line 15 is read aloud.
+Line 16 is read aloud.
+Line 17 is read aloud.
+Line 18 is read aloud.
+Line 19 is read aloud.
+Line 20 is read aloud.
+Line 21 is read aloud.
+Line 22 is read aloud.
+Line 23 is read aloud.
+Line 24 is read aloud.
+Line 25 is read aloud.
+Line 26 is read aloud.
+Line 27 is read aloud.
+Line 28 is read aloud.
+Line 29 is read aloud.
+Line 30 is read aloud.
+Line 31 is read aloud.
+Line 32 is read aloud.
+Line 33 is read aloud.
+Line 34 is read aloud.
+Line 35 is read aloud.
+Line 36 is read aloud.
+Line 37 is read aloud.
+Line 38 is read aloud.
+Line 39 is read aloud.
+Line 40 is read aloud.
+Line 41 is read aloud.
+Line 42 is read aloud.
+Line 43 is read aloud.
+Line 44 is read aloud.
+Line 45 is read aloud.
+Line 46 is read aloud.
+Line 47 is read aloud.
+Line 48 is read aloud.
+Line 49 is read aloud.
+Line 50 is read aloud.
+Line 51 is read aloud.
+Line 52 is read aloud.
+Line 53 is read aloud.
+Line 54 is read aloud.
+Line 55 is read aloud.
+Line 56 is read aloud.
+Line 57 is read aloud.
+Line 58 is read aloud.
+Line 59 is read aloud.
+Line 60 is read aloud.
+Line 61 is read aloud.
+Line 62 is read aloud.
+Line 63 is read aloud.
+Line 64 is read aloud.
+Line 65 is read aloud.
+Line 66 is read aloud.
+Line 67 is read aloud.
+Line 68 is read aloud.
+Line 69 is read aloud.
+Line 70 is read aloud.
+Line 71 is read aloud.
+Line 72 is read aloud.
+Line 73 is read aloud.
+Line 74 is read aloud.
+Line 75 is read aloud.
+Line 76 is read aloud.
+Line 77 is read aloud.
+Line 78 is read aloud.
+Line 79 is read aloud.
+Line 80 is read aloud.
+Line 81 is read aloud.
+Line 82 is read aloud.
+Line 83 is read aloud.
+Line 84 is read aloud.
+Line 85 is read aloud.
+Line 86 is read aloud.
+Line 87 is read aloud.
+Line 88 is read aloud.
+Line 89 is read aloud.
+Line 90 is read aloud.
+Line 91 is read aloud.
+Line 92 is read aloud.
+Line 93 is read aloud.
+Line 94 is read aloud.
+Line 95 is read aloud.
+Line 96 is read aloud.
+Line 97 is read aloud.
+Line 98 is read aloud.
+Line 99 is read aloud.
+Line 100 is read aloud.
+Line 101 is read aloud.
+Line 102 is read aloud.
+Line 103 is read aloud.
+Line 104 is read aloud.
+Line 105 is read aloud.
+Line 106 is read aloud.
+Line 107 is read aloud.
+Line 108 is read aloud.
+Line 109 is read aloud.
+Line 110 is read aloud.
+Line 111 is read aloud.
+Line 112 is read aloud.
+Line 113 is read aloud.
+Line 114 is read aloud.
+Line 115 is read aloud.
+Line 116 is read aloud.
+Line 117 is read aloud.
+Line 118 is read aloud.
+Line 119 is read aloud.
+Line 120 is read aloud.
+blank
+space
+w
+o
+r
+d
+1
+=== probe-1
+*long.txt - Notepad
+space
+w
+o
+r
+d
+2
+=== probe-2
+*long.txt - Notepad
+space
+w
+o
+r
+d
+3
+=== probe-3
+*long.txt - Notepad
+space
+w
+o
+r
+d
+4
+=== probe-4
+*long.txt - Notepad
+space
+w
+o
+r
+d
+5
+=== probe-5
+*long.txt - Notepad
+space
+w
+o
+r
+d
+6
+=== probe-6
+*long.txt - Notepad
+space
+w
+o
+r
+d
+7
+=== probe-7
+*long.txt - Notepad
+space
+w
+o
+r
+d
+8
+=== probe-8
+*long.txt - Notepad
+space
+w
+o
+r
+d
+9
+=== probe-9
+*long.txt - Notepad
+space
+w
+o
+r
+d
+1
+0
+=== probe-10
+*long.txt - Notepad
+space
+w
+o
+r
+d
+1
+1
+=== probe-11
+*long.txt - Notepad
+space
+w
+o
+r
+d
+1
+2
+=== probe-12
+*long.txt - Notepad
+space
+w
+o
+r
+d
+1
+3
+=== probe-13
+*long.txt - Notepad
+space
+w
+o
+r
+d
+1
+4
+=== probe-14
+*long.txt - Notepad
+space
+w
+o
+r
+d
+1
+5
+=== probe-15
+*long.txt - Notepad
+space
+w
+o
+r
+d
+1
+6
+=== probe-16
+*long.txt - Notepad
+space
+w
+o
+r
+d
+1
+7
+=== probe-17
+*long.txt - Notepad
+space
+w
+o
+r
+d
+1
+8
+=== probe-18
+*long.txt - Notepad
+space
+w
+o
+r
+d
+1
+9
+=== probe-19
+*long.txt - Notepad
+space
+w
+o
+r
+d
+2
+0
+=== probe-20
+*long.txt - Notepad
+space
+w
