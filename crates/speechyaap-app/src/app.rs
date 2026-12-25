@@ -654,6 +654,7 @@ impl App {
                     }
                 }
             }
+            AppEvent::Announcement(_, _) if self.own_console => {}
             AppEvent::Announcement(text, pol) => {
                 self.remember_message(&text);
                 match pol {
@@ -3309,6 +3310,9 @@ pub(crate) fn is_secret(i: &NodeInfo) -> bool {
 fn is_text_field(i: &NodeInfo) -> bool {
     matches!(i.role, Role::Edit | Role::PasswordEdit | Role::SearchField | Role::Terminal)
         || (i.role == Role::ComboBox && i.states.contains(States::EDITABLE))
+        // An editor's text area (Windows 11 Notepad, Word, WordPad): typing
+        // goes to it, never to quick navigation.
+        || (i.role == Role::Document && !i.states.contains(States::READ_ONLY))
 }
 
 /// The key an app names for turning on its screen reader support, in

@@ -57,6 +57,8 @@ Mark "notepad"
 $np = Start-Process notepad -PassThru
 Start-Sleep -Seconds 3
 $report.Add("front window: $(Front)")
+$focus = (& $Exe --dump-focus 2>&1 | Out-String)
+$report.Add("focus in Notepad: $($focus -replace "`r?`n", ' / ')")
 Mark "typing"
 Keys "type:hello world"
 Start-Sleep -Milliseconds 800

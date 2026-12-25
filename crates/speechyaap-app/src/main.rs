@@ -15,6 +15,10 @@
 //! speechyaap --worker [--synth NAME] [--speech-log FILE] [--no-input] [--exit-after SECS]
 //! ```
 
+// Windows: no console window. Speechyaap would read its own log in it (and,
+// with the console in front, what it had just said, over and over).
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app;
 mod logger;
 mod selftest;
@@ -34,7 +38,22 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
 }
 
+/// Run from a command prompt, print there as a console program would.
+#[cfg(windows)]
+fn attach_parent_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(pid: u32) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    attach_parent_console();
     let args: Vec<String> = std::env::args().collect();
     let has = |f: &str| args.iter().any(|a| a == f);
     logger::init(has("--verbose"));
