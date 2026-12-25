@@ -5,15 +5,24 @@
 //!                   `V n` volume · `O n` voice preset (1-8) ·
 //!                   `I n` inflection · `H n` head size · `U n` roughness ·
 //!                   `A n` breathiness · `Q` quit
-//!   host → client:  `READY` · `B` begin · `E` end · `ERR <msg>`
-//! Newlines in text are sent as `\n` escapes.
+//!                   `L n` language (ECI dialect code)
+//!   host → client:  `RATE hz` (0 = the engine plays its own audio) ·
+//!                   `LANGS a,b,…` dialects installed · `READY` ·
+//!                   `B n` utterance n begins · `A <base64 i16 PCM>` audio ·
+//!                   `E` end · `ERR <msg>`
+//! Newlines in text are sent as `\n` escapes. With buffered audio the
+//! engine renders and Speechyaap plays: faster start, instant stop, ducking
+//! and sound split, and a faster top speed (time compression).
 
 use speechyaap_core::speech::{Synth, VoiceInfo};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use crate::audio::Player;
+use crate::eci_fix::{self, dialect_info};
+use crate::stretch::Stretcher;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Eloquence's eight classic presets, in ECI order.
@@ -22,19 +31,60 @@ pub const ECI_VOICES: [&str; 8] = ["Reed", "Shelley", "Sandy", "Rocko", "Glen", 
 pub struct EciSynth {
     child: Child,
     stdin: ChildStdin,
-    speaking: Arc<AtomicBool>,
+    sh: Arc<Shared>,
     voice: usize,
     /// Rate, pitch and volume as last set: a voice preset resets them in the
     /// engine, so they are sent again after it.
     rpv: [u8; 3],
     /// Voice parameters (`I`/`H`/`U`/`A`) as last set, re-sent after a respawn.
     extra: std::collections::BTreeMap<char, u8>,
-    /// Cleared when the host's pipe closes (it died) or a write fails.
-    alive: Arc<AtomicBool>,
+    /// Faster top speed: the engine at full speed, then time-compressed.
+    rate_boost: bool,
+    /// The engine's language (ECI dialect code).
+    dialect: i32,
+    /// Utterances sent to this host process (the host counts the same).
+    sent: u64,
     exe: PathBuf,
     library: String,
     /// When a respawn was last tried; at most one every 5 s.
     last_respawn: Option<Instant>,
+}
+
+/// State shared with the thread reading the host's output.
+struct Shared {
+    /// The host is producing speech for the current utterance.
+    speaking: AtomicBool,
+    /// Cleared when the host's pipe closes (it died) or a write fails.
+    alive: AtomicBool,
+    /// The utterance whose audio may play (0 = none: cancelled).
+    current: AtomicU64,
+    /// Speed-up applied on top of the engine's own speed (f64 bits).
+    stretch: AtomicU64,
+    /// Engine sample rate; 0 = the engine plays its own audio.
+    rate: AtomicU32,
+    languages: Mutex<Vec<i32>>,
+    /// Plays the engine's audio (None: the engine plays it itself).
+    player: Option<Arc<Player>>,
+}
+
+impl Shared {
+    fn busy(&self) -> bool {
+        self.speaking.load(Ordering::SeqCst) || (self.rate.load(Ordering::SeqCst) > 0 && self.player.as_ref().is_some_and(|p| p.busy()))
+    }
+}
+
+/// Engine speed (0..250) and extra speed-up for a 0..100 rate.
+pub fn rate_to_engine(rate: u8, boost: bool) -> (i32, f64) {
+    let speed = rate.min(100) as f64 * 2.5;
+    // NVDA's IBMTTS driver boosts by 1.6; past the engine's top speed the
+    // rest is done by time compression, so 100 is about 1.6x faster still.
+    let target = if boost { speed * 1.6 } else { speed };
+    ((target.min(250.0)).round() as i32, (target / 250.0).max(1.0))
+}
+
+fn decode_b64(s: &str) -> Vec<u8> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.decode(s.trim()).unwrap_or_default()
 }
 
 fn reap(child: &mut Child) {
@@ -131,18 +181,39 @@ impl EciSynth {
     /// `library` may be the literal string `fake` to run the host's built-in
     /// simulator (used by the test suite).
     pub fn spawn(library: &str) -> Result<Self, String> {
-        Self::spawn_with(&host_exe(), library)
+        let exe = host_exe();
+        match Player::new() {
+            Ok(p) => Self::spawn_inner(&exe, library, Some(Arc::new(p))),
+            // No audio device for us: let the engine use its own output.
+            Err(e) => {
+                log::warn!("eloquence: own audio output ({e})");
+                Self::spawn_inner(&exe, library, None)
+            }
+        }
     }
 
+    /// The engine plays its own audio (old behaviour; tests).
     pub fn spawn_with(exe: &Path, library: &str) -> Result<Self, String> {
+        Self::spawn_inner(exe, library, None)
+    }
+
+    /// Audio goes to `player` (tests pass a detached one to inspect it).
+    pub fn spawn_with_player(exe: &Path, library: &str, player: Arc<Player>) -> Result<Self, String> {
+        Self::spawn_inner(exe, library, Some(player))
+    }
+
+    fn spawn_inner(exe: &Path, library: &str, player: Option<Arc<Player>>) -> Result<Self, String> {
         // eci.dll loads eci.ini and its language modules from its own folder.
         let dir = Path::new(library).parent().filter(|d| d.is_dir()).map(Path::to_path_buf);
         let mut cmd = Command::new(exe);
         if let Some(d) = dir {
             cmd.current_dir(d);
         }
+        cmd.arg(library);
+        if player.is_none() {
+            cmd.arg("--engine-audio");
+        }
         let mut child = cmd
-            .arg(library)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -152,36 +223,98 @@ impl EciSynth {
             reap(&mut child);
             return Err("no stdio".into());
         };
-        let speaking = Arc::new(AtomicBool::new(false));
-        let alive = Arc::new(AtomicBool::new(true));
-        let al = alive.clone();
+        let sh = Arc::new(Shared {
+            speaking: AtomicBool::new(false),
+            alive: AtomicBool::new(true),
+            current: AtomicU64::new(0),
+            stretch: AtomicU64::new(1.0f64.to_bits()),
+            rate: AtomicU32::new(0),
+            languages: Mutex::new(vec![]),
+            player,
+        });
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        let sp = speaking.clone();
+        let st = sh.clone();
         let spawned = std::thread::Builder::new()
             .name("eci-reader".into())
             .spawn(move || {
                 let mut ready = Some(ready_tx);
+                // The utterance the host is producing now.
+                let mut heard: u64 = 0;
+                let mut stretch: Option<Stretcher> = None;
+                let mut samples: Vec<f32> = vec![];
+                let mut out: Vec<f32> = vec![];
                 for line in BufReader::new(stdout).lines() {
                     let Ok(line) = line else { break };
-                    match line.as_str() {
+                    let (cmd, rest) = line.split_once(' ').unwrap_or((line.as_str(), ""));
+                    match cmd {
                         "READY" => {
                             if let Some(t) = ready.take() {
                                 let _ = t.send(Ok(()));
                             }
                         }
-                        "B" => sp.store(true, Ordering::SeqCst),
-                        "E" => sp.store(false, Ordering::SeqCst),
-                        l if l.starts_with("ERR") => {
-                            log::warn!("eci host: {l}");
+                        "RATE" => {
+                            let hz: u32 = rest.trim().parse().unwrap_or(0);
+                            st.rate.store(hz, Ordering::SeqCst);
+                            if let Some(p) = st.player.as_ref().filter(|_| hz > 0) {
+                                p.set_source_rate(hz);
+                            }
+                        }
+                        "LANGS" => {
+                            let mut l = st.languages.lock().unwrap_or_else(|e| e.into_inner());
+                            *l = rest.split(',').filter_map(|v| {
+                                let v = v.trim();
+                                v.strip_prefix("0x").map_or_else(|| v.parse().ok(), |h| i32::from_str_radix(h, 16).ok())
+                            }).collect();
+                        }
+                        "B" => {
+                            heard = rest.trim().parse().unwrap_or(0);
+                            let ratio = f64::from_bits(st.stretch.load(Ordering::SeqCst));
+                            let hz = st.rate.load(Ordering::SeqCst).max(8000);
+                            stretch = (ratio > 1.01).then(|| Stretcher::new(hz, ratio));
+                            if heard == st.current.load(Ordering::SeqCst) || st.rate.load(Ordering::SeqCst) == 0 {
+                                st.speaking.store(true, Ordering::SeqCst);
+                            }
+                        }
+                        "A" => {
+                            let Some(p) = st.player.as_ref() else { continue };
+                            if heard != st.current.load(Ordering::SeqCst) {
+                                continue; // audio of a cancelled utterance
+                            }
+                            let bytes = decode_b64(rest);
+                            samples.clear();
+                            samples.extend(bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b) as f32 / 32768.0));
+                            out.clear();
+                            match stretch.as_mut() {
+                                Some(s) => s.push(&samples, &mut out),
+                                None => std::mem::swap(&mut out, &mut samples),
+                            }
+                            let me = heard;
+                            p.push_if(&out, 1.0, || st.current.load(Ordering::SeqCst) == me);
+                        }
+                        "E" => {
+                            let current = heard == st.current.load(Ordering::SeqCst);
+                            if let (Some(p), Some(s), true) = (st.player.as_ref(), stretch.as_mut(), current) {
+                                out.clear();
+                                s.finish(&mut out);
+                                let me = heard;
+                                p.push_if(&out, 1.0, || st.current.load(Ordering::SeqCst) == me);
+                            }
+                            stretch = None;
+                            if current || st.rate.load(Ordering::SeqCst) == 0 {
+                                st.speaking.store(false, Ordering::SeqCst);
+                            }
+                        }
+                        "ERR" => {
+                            log::warn!("eci host: {line}");
                             if let Some(t) = ready.take() {
-                                let _ = t.send(Err(l.to_string()));
+                                let _ = t.send(Err(line.clone()));
                             }
                         }
                         _ => {}
                     }
                 }
-                sp.store(false, Ordering::SeqCst);
-                al.store(false, Ordering::SeqCst);
+                st.speaking.store(false, Ordering::SeqCst);
+                st.alive.store(false, Ordering::SeqCst);
             });
         if let Err(e) = spawned {
             reap(&mut child);
@@ -192,11 +325,13 @@ impl EciSynth {
                 return Ok(EciSynth {
                     child,
                     stdin,
-                    speaking,
+                    sh,
                     voice: 0,
                     rpv: [50, 50, 100],
                     extra: Default::default(),
-                    alive,
+                    rate_boost: false,
+                    dialect: eci_fix::dialect::AMERICAN_ENGLISH,
+                    sent: 0,
                     exe: exe.to_path_buf(),
                     library: library.to_string(),
                     last_respawn: None,
@@ -209,29 +344,50 @@ impl EciSynth {
         Err(err)
     }
 
+    /// Whether Speechyaap plays the engine's audio (rather than the engine).
+    pub fn buffered(&self) -> bool {
+        self.sh.rate.load(Ordering::SeqCst) > 0 && self.sh.player.is_some()
+    }
+
+    /// Dialects the engine has installed.
+    pub fn languages(&self) -> Vec<i32> {
+        self.sh.languages.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn send_rate(&mut self) {
+        let (speed, ratio) = rate_to_engine(self.rpv[0], self.rate_boost);
+        // Time compression needs our own playback.
+        let ratio = if self.buffered() { ratio } else { 1.0 };
+        self.sh.stretch.store(ratio.to_bits(), Ordering::SeqCst);
+        self.send(&format!("R {speed}"));
+    }
+
     fn send(&mut self, line: &str) {
-        if writeln!(self.stdin, "{line}").and_then(|_| self.stdin.flush()).is_err() && self.alive.swap(false, Ordering::SeqCst) {
+        if writeln!(self.stdin, "{line}").and_then(|_| self.stdin.flush()).is_err() && self.sh.alive.swap(false, Ordering::SeqCst) {
             log::warn!("eci host pipe closed");
         }
     }
 
     /// Restart a dead host (at most every 5 s) and restore voice and parameters.
     fn ensure_alive(&mut self) {
-        if self.alive.load(Ordering::SeqCst) || self.last_respawn.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+        if self.sh.alive.load(Ordering::SeqCst) || self.last_respawn.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
             return;
         }
         self.last_respawn = Some(Instant::now());
         log::warn!("eci host died; restarting it");
-        match Self::spawn_with(&self.exe, &self.library) {
+        match Self::spawn_inner(&self.exe, &self.library, self.sh.player.clone()) {
             Ok(mut new) => {
                 std::mem::swap(&mut self.child, &mut new.child);
                 std::mem::swap(&mut self.stdin, &mut new.stdin);
-                std::mem::swap(&mut self.speaking, &mut new.speaking);
-                std::mem::swap(&mut self.alive, &mut new.alive);
+                std::mem::swap(&mut self.sh, &mut new.sh);
                 drop(new); // the dead one
+                self.sent = 0;
+                if self.dialect != eci_fix::dialect::AMERICAN_ENGLISH {
+                    self.send(&format!("L {}", self.dialect));
+                }
                 self.send(&format!("O {}", self.voice + 1));
-                let [r, p, v] = self.rpv;
-                self.send(&format!("R {r}"));
+                let [_, p, v] = self.rpv;
+                self.send_rate();
                 self.send(&format!("P {p}"));
                 self.send(&format!("V {v}"));
                 for (c, v) in self.extra.clone() {
@@ -264,25 +420,53 @@ impl Synth for EciSynth {
     }
     fn speak(&mut self, text: &str) {
         self.ensure_alive();
-        self.speaking.store(true, Ordering::SeqCst);
-        let line = format!("S {}", escape(text));
+        self.sent += 1;
+        self.sh.current.store(self.sent, Ordering::SeqCst);
+        self.sh.speaking.store(true, Ordering::SeqCst);
+        let line = format!("S {}", escape(&eci_fix::fix(text, self.dialect)));
         self.send(&line);
     }
     fn cancel(&mut self) {
+        // Audio still in the pipe belongs to no utterance now.
+        self.sh.current.store(0, Ordering::SeqCst);
+        if let Some(p) = &self.sh.player {
+            p.clear();
+        }
         self.send("C");
-        self.speaking.store(false, Ordering::SeqCst);
+        self.sh.speaking.store(false, Ordering::SeqCst);
     }
     fn is_speaking(&self) -> bool {
-        self.speaking.load(Ordering::SeqCst)
+        self.sh.busy()
+    }
+    fn pause(&mut self, paused: bool) {
+        match &self.sh.player {
+            Some(p) if self.buffered() => p.pause(paused),
+            _ => {}
+        }
     }
     fn voices(&self) -> Vec<VoiceInfo> {
-        ECI_VOICES
+        let lang = dialect_info(self.dialect).map(|d| d.0).unwrap_or("en-US");
+        let mut v: Vec<VoiceInfo> = ECI_VOICES
             .iter()
             .enumerate()
-            .map(|(i, n)| VoiceInfo { id: (i + 1).to_string(), name: n.to_string(), language: "en-US".into() })
-            .collect()
+            .map(|(i, n)| VoiceInfo { id: (i + 1).to_string(), name: n.to_string(), language: lang.into() })
+            .collect();
+        for d in self.languages() {
+            if let Some((code, name)) = dialect_info(d) {
+                v.push(VoiceInfo { id: format!("lang:{d:#x}"), name: format!("{} ({name})", ECI_VOICES[self.voice]), language: code.into() });
+            }
+        }
+        v
     }
     fn set_voice(&mut self, id: &str) -> bool {
+        if let Some(d) = id.strip_prefix("lang:").and_then(|h| i32::from_str_radix(h.trim_start_matches("0x"), 16).ok()) {
+            if !self.languages().contains(&d) {
+                return false;
+            }
+            self.dialect = d;
+            self.send(&format!("L {d}"));
+            return true;
+        }
         let idx = id
             .parse::<usize>()
             .ok()
@@ -305,7 +489,7 @@ impl Synth for EciSynth {
     }
     fn set_rate(&mut self, r: u8) {
         self.rpv[0] = r;
-        self.send(&format!("R {r}"));
+        self.send_rate();
     }
     fn set_pitch(&mut self, p: u8) {
         self.rpv[1] = p;
@@ -316,6 +500,11 @@ impl Synth for EciSynth {
         self.send(&format!("V {v}"));
     }
     fn set_param(&mut self, name: &str, v: u8) {
+        if name == "rate_boost" {
+            self.rate_boost = v > 0;
+            self.send_rate();
+            return;
+        }
         if let Some(c) = param_code(name) {
             let v = v.min(100);
             self.extra.insert(c, v);
@@ -323,7 +512,7 @@ impl Synth for EciSynth {
         }
     }
     fn has_param(&self, name: &str) -> bool {
-        param_code(name).is_some()
+        name == "rate_boost" || param_code(name).is_some()
     }
 }
 
@@ -357,14 +546,14 @@ mod tests {
         let (dir, sh) = script("dead", "echo x >> count\necho READY\nsleep 0.2\n");
         let mut s = EciSynth::spawn_with(Path::new("/bin/sh"), sh.to_str().unwrap()).unwrap();
         let t0 = Instant::now();
-        while s.alive.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(3) {
+        while s.sh.alive.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(3) {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(!s.alive.load(Ordering::SeqCst), "death detected");
+        assert!(!s.sh.alive.load(Ordering::SeqCst), "death detected");
         s.speak("hello");
         assert_eq!(std::fs::read_to_string(dir.join("count")).unwrap().lines().count(), 2, "respawned once");
         s.last_respawn = Some(Instant::now());
-        s.alive.store(false, Ordering::SeqCst);
+        s.sh.alive.store(false, Ordering::SeqCst);
         s.speak("again");
         assert_eq!(std::fs::read_to_string(dir.join("count")).unwrap().lines().count(), 2, "rate-limited");
         drop(s);

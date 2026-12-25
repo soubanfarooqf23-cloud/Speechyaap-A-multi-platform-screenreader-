@@ -21,6 +21,9 @@ pub struct SpeechConfig {
     pub head_size: u8,
     pub roughness: u8,
     pub breathiness: u8,
+    /// Faster top speed (Eloquence: past the engine's maximum, NVDA's
+    /// IBMTTS "rate boost").
+    pub rate_boost: bool,
     pub symbol_level: SymbolLevel,
     pub cap_pitch_change: bool,
     pub say_cap_before_capitals: bool,
@@ -39,8 +42,14 @@ pub struct SpeechConfig {
 
 impl SpeechConfig {
     /// The engine-specific voice parameters, as `Synth::set_param` takes them.
-    pub fn voice_params(&self) -> [(&'static str, u8); 4] {
-        [("inflection", self.inflection), ("head_size", self.head_size), ("roughness", self.roughness), ("breathiness", self.breathiness)]
+    pub fn voice_params(&self) -> [(&'static str, u8); 5] {
+        [
+            ("inflection", self.inflection),
+            ("head_size", self.head_size),
+            ("roughness", self.roughness),
+            ("breathiness", self.breathiness),
+            ("rate_boost", self.rate_boost as u8),
+        ]
     }
 }
 
@@ -57,6 +66,7 @@ impl Default for SpeechConfig {
             head_size: 50,
             roughness: 0,
             breathiness: 0,
+            rate_boost: false,
             symbol_level: SymbolLevel::Some,
             cap_pitch_change: true,
             say_cap_before_capitals: true,
