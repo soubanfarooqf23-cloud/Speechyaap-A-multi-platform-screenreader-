@@ -24,11 +24,12 @@ pub struct TNode {
     kids: Mutex<Vec<Arc<TNode>>>,
     parent: Mutex<Weak<TNode>>,
     activated: Mutex<u32>,
+    app: Mutex<String>,
 }
 
 impl TNode {
     fn new(id: u64, info: NodeInfo) -> Arc<TNode> {
-        Arc::new(TNode { id, info: Mutex::new(info), text: Mutex::new(None), kids: Default::default(), parent: Default::default(), activated: Mutex::new(0) })
+        Arc::new(TNode { id, info: Mutex::new(info), text: Mutex::new(None), kids: Default::default(), parent: Default::default(), activated: Mutex::new(0), app: Default::default() })
     }
     fn add(self: &Arc<Self>, c: Arc<TNode>) -> Arc<TNode> {
         *c.parent.lock().unwrap() = Arc::downgrade(self);
@@ -66,6 +67,9 @@ impl Accessible for TNode {
     fn activate(&self) -> bool {
         *self.activated.lock().unwrap() += 1;
         true
+    }
+    fn app_name(&self) -> String {
+        self.app.lock().unwrap().clone()
     }
     fn set_focus(&self) -> bool {
         !self.info.lock().unwrap().states.contains(States::UNAVAILABLE)
@@ -483,7 +487,58 @@ pub fn run(audible: Option<Box<dyn Synth>>) -> Report {
     let toolbar = web.add(node(Role::Toolbar, "Actions"));
     let tool = toolbar.add(node(Role::Button, "Bold"));
     step(&mut app, AppEvent::Focus(tool.clone()));
-    expect("toolbar button receives native arrows", vec![routes("rightArrow", Decision::Pass).to_string()], &|t| t == "true");
+    expect("toolbar button keeps reading mode (browse stays on)", vec![routes("rightArrow", Decision::Swallow).to_string()], &|t| t == "true");
+    // Meet-style toggle in a toolbar: focus on it must not switch to focus mode.
+    let mic = toolbar.add(node(Role::ToggleButton, "Turn off microphone"));
+    mic.info.lock().unwrap().states = States::CHECKABLE | States::PRESSED;
+    step(&mut app, AppEvent::Focus(mic.clone()));
+    expect("toggle button in a toolbar keeps browse mode", vec![routes("h", Decision::Swallow).to_string()], &|t| t == "true");
+    step(&mut app, AppEvent::Focus(bogus.clone()));
+    step(&mut app, AppEvent::TextChanged(web.clone()));
+    step(&mut app, cmd(C::BrowseTop, 0));
+    for _ in 0..6 {
+        let s = step(&mut app, cmd(C::NextButton, 0));
+        if s.iter().any(|t| t.contains("microphone")) {
+            break;
+        }
+    }
+    // Its press is ignored: Speechyaap sends a real space key.
+    *platform.focus.lock().unwrap() = Some(mic.clone());
+    platform.injected.lock().unwrap().clear();
+    step(&mut app, cmd(C::BrowseActivate, 0));
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_millis(2500) {
+        if let Ok(e) = rx.recv_timeout(Duration::from_millis(50)) {
+            let check = matches!(&e, AppEvent::ActivateCheck(n, ..) if n.key() == mic.key());
+            app.handle(e);
+            if check {
+                break;
+            }
+        }
+    }
+    let sent = platform.injected.lock().unwrap().contains(&SyntheticInput::Key("space".into()));
+    expect("activating an ignored toggle sends a real space key", vec![sent.to_string()], &|t| t == "true");
+    // The page flips label and state together while focus is elsewhere: one utterance.
+    step(&mut app, AppEvent::Focus(bogus.clone()));
+    {
+        let mut i = mic.info.lock().unwrap();
+        i.name = "Turn on microphone".into();
+        i.states.remove(States::PRESSED);
+    }
+    let s = step(&mut app, AppEvent::NameChanged(mic.clone()));
+    expect("watched toggle: label and state in one utterance", s, &|t| t == "Turn on microphone, not pressed");
+    let s = step(&mut app, AppEvent::StateChanged(mic.clone()));
+    expect("watched toggle: second event stays silent", vec![s.len().to_string()], &|t| t == "0");
+    // A progress bar of the foreground app, nobody's focus.
+    let pb = web.add(node(Role::ProgressBar, "Download"));
+    *pb.app.lock().unwrap() = "Notes".into();
+    pb.info.lock().unwrap().value = "40".into();
+    let s = step(&mut app, AppEvent::ValueChanged(pb.clone()));
+    expect("background progress bar announced", s, &|t| t == "Download 40 percent");
+    pb.info.lock().unwrap().value = "100".into();
+    let s = step(&mut app, AppEvent::ValueChanged(pb.clone()));
+    expect("background progress bar completion announced", s, &|t| t == "Download complete");
+    web.kids.lock().unwrap().retain(|n| n.id != pb.id);
     let shell = window.add(node(Role::WebArea, "Settings"));
     let apply = shell.add(node(Role::Button, "Apply"));
     step(&mut app, AppEvent::Focus(apply.clone()));

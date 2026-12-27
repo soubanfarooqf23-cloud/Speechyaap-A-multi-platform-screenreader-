@@ -235,7 +235,7 @@ pub struct EventThread {
     pub follow_mouse: Arc<AtomicBool>,
 }
 
-const CHROMIUM_APPS: &[&str] = &["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium", "Opera", "Vivaldi", "Arc"];
+const CHROMIUM_APPS: &[&str] = &["Google Chrome", "Chrome", "Microsoft Edge", "Brave Browser", "Chromium", "Opera", "Vivaldi", "Arc"];
 
 extern "C" {
     fn proc_pidpath(pid: i32, buf: *mut u8, size: u32) -> i32;
@@ -256,6 +256,15 @@ fn is_chromium_based(pid: i32) -> bool {
     let Ok(entries) = std::fs::read_dir(frameworks) else { return false };
     entries.flatten().any(|e| {
         let n = e.file_name().to_string_lossy().to_lowercase();
+        // Google Chrome keeps its helpers inside its framework bundle.
+        if n.ends_with(".framework") {
+            let fw = e.path();
+            return [fw.join("Helpers"), fw.join("Versions/Current/Helpers")].iter().any(|d| {
+                std::fs::read_dir(d).is_ok_and(|it| {
+                    it.flatten().any(|h| h.file_name().to_string_lossy().to_lowercase().ends_with("helper (renderer).app"))
+                })
+            });
+        }
         n.contains("electron") || n.contains("chromium") || n.contains("libcef") || n.starts_with("cef")
             // Every Chromium-based app ships its renderer as a helper app.
             || n.ends_with("helper (renderer).app")

@@ -178,6 +178,8 @@ pub struct GeneralConfig {
     pub auto_explore: bool,
     /// Play a sound when Speechyaap switches between reading and typing.
     pub mode_sounds: bool,
+    /// Speak progress bars of the foreground application as they advance.
+    pub announce_progress_bars: bool,
     pub simple_review: bool,
     pub speech_viewer: bool,
     /// macOS: remap CapsLock to F18 at the HID layer while Speechyaap runs, so it
@@ -208,6 +210,7 @@ impl Default for GeneralConfig {
             browse_mode_auto: true,
             auto_explore: true,
             mode_sounds: false,
+            announce_progress_bars: true,
             simple_review: true,
             speech_viewer: false,
             remap_capslock: true,

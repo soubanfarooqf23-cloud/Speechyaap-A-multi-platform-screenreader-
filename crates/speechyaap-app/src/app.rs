@@ -148,6 +148,12 @@ pub struct App {
     dead_check: Option<(Instant, bool, u64, String, Vec<u64>)>,
     /// The activated object before an activation, to see if it did anything.
     activation_before: Option<(u64, NodeInfo)>,
+    /// The object the user is working with (browse cursor, navigator, last
+    /// activation) and what it looked like, so its changes are spoken even
+    /// when the app focus is elsewhere.
+    watched: Option<(Node, NodeInfo)>,
+    /// Progress bars announced: key -> (10% bucket, when).
+    progress: std::collections::HashMap<u64, (i32, Instant)>,
     last_selection: Option<(u64, Vec<u64>)>,
     /// When Speechyaap last sent an app a translated shortcut.
     injected_at: Option<Instant>,
@@ -260,6 +266,8 @@ impl App {
             menu_check: None,
             dead_check: None,
             activation_before: None,
+            watched: None,
+            progress: Default::default(),
             last_selection: None,
             injected_at: None,
             key_at: None,
@@ -600,11 +608,16 @@ impl App {
             AppEvent::ValueChanged(node) => self.on_value_changed(node),
             AppEvent::NameChanged(node) => {
                 if self.is_focus(&node) {
+                    if self.focus_toggle_change(&node) {
+                        return;
+                    }
                     let info = node.info();
                     if info.name != self.focus_info.name && !info.name.is_empty() {
                         self.say(process(&info.name, self.cfg.speech.symbol_level));
                     }
                     self.focus_info = info;
+                } else {
+                    self.on_watched_change(&node);
                 }
             }
             AppEvent::StateChanged(node) => {
@@ -616,10 +629,16 @@ impl App {
                         self.on_focus(node);
                         return;
                     }
-                    if let Some(t) = state_change(self.focus_info.states, info.states) {
+                    if is_toggle_role(info.role) {
+                        if let Some(t) = self.change_text(&self.focus_info, &info) {
+                            self.say_now(t);
+                        }
+                    } else if let Some(t) = state_change(self.focus_info.states, info.states) {
                         self.say_now(t);
                     }
                     self.focus_info = info;
+                } else {
+                    self.on_watched_change(&node);
                 }
             }
             AppEvent::CaretMoved(node) => self.on_caret(node),
@@ -1483,6 +1502,9 @@ impl App {
 
     fn on_value_changed(&mut self, node: Node) {
         if !self.is_focus(&node) {
+            if !self.on_watched_change(&node) {
+                self.on_background_progress(&node);
+            }
             return;
         }
         let info = node.info();
@@ -1509,13 +1531,110 @@ impl App {
                 self.extra_text_changed(&info, &old, &n);
             }
             self.focus_text = new;
-        } else if matches!(info.role, Role::Slider | Role::ProgressBar | Role::SpinButton | Role::ComboBox | Role::CheckBox | Role::RadioButton | Role::Switch)
+        } else if is_toggle_role(info.role) {
+            // One utterance for a label and a state that change together.
+            if let Some(t) = self.change_text(&self.focus_info, &info) {
+                self.say_now(t);
+            }
+        } else if matches!(info.role, Role::Slider | Role::ProgressBar | Role::SpinButton | Role::ComboBox | Role::CheckBox | Role::RadioButton | Role::Switch | Role::ToggleButton)
             && (info.value != self.focus_info.value || info.states != self.focus_info.states)
         {
             let t = speak_object(&info, Reason::Change, &self.opts());
             self.say_now(t);
         }
         self.focus_info = info;
+    }
+
+    /// Starts watching `node` for changes (see `watched`).
+    fn watch(&mut self, node: &Node) {
+        let info = node.info();
+        self.watched = Some((node.clone(), info));
+    }
+
+    /// One utterance for what differs between two looks at an object: a new
+    /// name, a changed state, a new value.
+    fn change_text(&self, old: &NodeInfo, new: &NodeInfo) -> Option<String> {
+        if is_secret(new) || new.role.is_editable_text() || new.states.contains(States::EDITABLE) {
+            return None;
+        }
+        let mut parts = vec![];
+        if old.name != new.name && !new.name.is_empty() {
+            let n = process(&new.name, self.cfg.speech.symbol_level);
+            if !n.is_empty() {
+                parts.push(n);
+            }
+        }
+        if let Some(t) = state_change(old.states, new.states) {
+            parts.push(t);
+        }
+        let valued = matches!(new.role, Role::Slider | Role::ProgressBar | Role::SpinButton | Role::ComboBox) || !new.value.is_empty();
+        if valued && old.value != new.value && !new.value.is_empty() {
+            parts.push(new.value.clone());
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+
+    /// The focused toggle or button changed: speak it once. False when the
+    /// focus is some other kind of control (the caller handles it).
+    fn focus_toggle_change(&mut self, node: &Node) -> bool {
+        let info = node.info();
+        if !is_toggle_role(info.role) {
+            return false;
+        }
+        if let Some(t) = self.change_text(&self.focus_info, &info) {
+            self.say_now(t);
+        }
+        self.focus_info = info;
+        true
+    }
+
+    /// A change on the watched object that is not the focus: speak it and
+    /// refresh the browse buffer. False when `node` is not watched.
+    fn on_watched_change(&mut self, node: &Node) -> bool {
+        let key = node.key();
+        let Some(old) = self.watched.as_ref().filter(|(w, _)| w.key() == key).map(|(_, i)| i.clone()) else { return false };
+        let new = node.info();
+        let t = self.change_text(&old, &new);
+        self.watched = Some((node.clone(), new.clone()));
+        if let Some(b) = self.browse.as_mut() {
+            if let Some(i) = b.find_node(key) {
+                b.items[i].info = new;
+            }
+        }
+        if let Some(t) = t {
+            self.say_now(t);
+        }
+        true
+    }
+
+    /// Progress bars of the foreground app, every 10% (at most every 2 s).
+    fn on_background_progress(&mut self, node: &Node) {
+        if !self.cfg.general.announce_progress_bars {
+            return;
+        }
+        let info = node.info();
+        if info.role != Role::ProgressBar || node.app_name() != self.app_name {
+            return;
+        }
+        let Some(pct) = progress_percent(&info.value) else { return };
+        let key = node.key();
+        let bucket = (pct / 10.0) as i32;
+        let prev = self.progress.get(&key).copied();
+        let done = pct >= 100.0;
+        if prev.is_some_and(|(b, _)| b == bucket) || (!done && prev.is_some_and(|(_, t)| t.elapsed() < Duration::from_secs(2))) {
+            return;
+        }
+        if self.progress.len() >= 32 && prev.is_none() {
+            self.progress.clear();
+        }
+        self.progress.insert(key, (bucket, Instant::now()));
+        let text = match (done, info.name.is_empty()) {
+            (true, true) => "complete".to_string(),
+            (true, false) => format!("{} complete", process(&info.name, self.cfg.speech.symbol_level)),
+            (false, true) => format!("{} percent", pct as i32),
+            (false, false) => format!("{} {} percent", process(&info.name, self.cfg.speech.symbol_level), pct as i32),
+        };
+        self.say(text);
     }
 
     /// Reads what changed in the terminal once its redraws settled.
@@ -2425,20 +2544,17 @@ impl App {
                     if matches!(role, Role::Link | Role::Button | Role::ToggleButton | Role::MenuButton | Role::CheckBox | Role::RadioButton | Role::Switch | Role::Tab) {
                         node.set_focus();
                     }
-                    if self.explore {
+                    // The change itself is announced by the watch on the node.
+                    if self.explore || matches!(role, Role::Button | Role::ToggleButton | Role::CheckBox | Role::RadioButton | Role::Switch) {
                         self.activate_checked(&node, role);
                     } else if !node.activate() {
+                        self.watch(&node);
                         if let Some(b) = item.info.bounds.or_else(|| node.info().bounds) {
                             let (x, y) = b.center();
                             let _ = self.platform.inject(&SyntheticInput::Click { x, y, button: MouseButton::Left });
                         }
-                    }
-                    if matches!(item.info.role, Role::CheckBox | Role::RadioButton | Role::Switch | Role::ToggleButton) {
-                        // Report the new state from the live object.
-                        let t = state_change(item.info.states, node.info().states);
-                        if let Some(t) = t {
-                            self.say_now(t);
-                        }
+                    } else {
+                        self.watch(&node);
                     }
                 }
             }
@@ -2559,6 +2675,7 @@ impl App {
                 self.answer(if t.is_empty() { "blank".to_string() } else { t });
                 self.braille_show(&object_region(&info), None);
                 self.load_review_from(&n, &info);
+                self.watched = Some((n.clone(), info));
                 self.navigator = Some(n);
             }
             None => self.answer(none_msg.to_string()),
@@ -2721,6 +2838,7 @@ impl App {
         let before_title = self.platform.foreground_window().map(|w| w.info().name).unwrap_or_default();
         let before_focus = self.platform.focused().map(|f| f.key()).unwrap_or(0);
         self.activation_before = Some((node.key(), node.info()));
+        self.watch(node);
         if !node.activate() {
             if let Some(b) = node.info().bounds {
                 let (x, y) = b.center();
@@ -2728,13 +2846,13 @@ impl App {
             }
             return;
         }
-        // Toggles report their own new state; never press them twice.
-        if matches!(role, Role::CheckBox | Role::RadioButton | Role::Switch | Role::ToggleButton | Role::MenuItem | Role::ComboBox | Role::MenuButton) {
+        // A popup would be dismissed by a second press.
+        if matches!(role, Role::MenuItem | Role::ComboBox | Role::MenuButton) {
             return;
         }
         let (tx, n) = (self.tx.clone(), node.clone());
         let _ = std::thread::Builder::new().name("activate-check".into()).spawn(move || {
-            std::thread::sleep(Duration::from_millis(700));
+            std::thread::sleep(Duration::from_millis(500));
             let _ = tx.send(AppEvent::ActivateCheck(n, before_title, before_focus));
         });
     }
@@ -2742,6 +2860,12 @@ impl App {
     fn on_activate_check(&mut self, node: Node, before_title: String, before_focus: u64) {
         let title = self.platform.foreground_window().map(|w| w.info().name).unwrap_or_default();
         let focus = self.platform.focused().map(|f| f.key()).unwrap_or(0);
+        // Apps that send no change event: announce the difference now.
+        if self.is_focus(&node) {
+            self.focus_toggle_change(&node);
+        } else {
+            self.on_watched_change(&node);
+        }
         let now = node.info();
         let before = self.activation_before.take_if(|(k, _)| *k == node.key()).map(|(_, b)| b);
         let selected = now.states.contains(States::SELECTED);
@@ -2754,7 +2878,14 @@ impl App {
         }
         // A menu or popup that opened is an effect too.
         let menu_open = self.router.native_menu.load(Ordering::Relaxed) || !self.open_menus.is_empty();
-        if title != before_title || focus != before_focus || selected || changed || menu_open {
+        let moved = focus != before_focus && focus != node.key();
+        if title != before_title || moved || selected || changed || menu_open {
+            return;
+        }
+        // Web apps (Meet) ignore the accessibility press and listen for real
+        // keys: do what the keyboard user does.
+        let toggle = is_toggle_role(now.role) && now.role != Role::Button;
+        if (toggle || self.router.in_document.load(Ordering::Relaxed)) && self.press_key_on(&node, if toggle { "space" } else { "enter" }) {
             return;
         }
         // Nothing changed: select the row / item around it (a whole row
@@ -2796,6 +2927,11 @@ impl App {
     /// a real Enter key. Returns false (nothing sent) when the object cannot
     /// take focus.
     fn press_enter_on(&mut self, node: &Node) -> bool {
+        self.press_key_on(node, "enter")
+    }
+
+    /// Like `press_enter_on` for any key ("space" for check boxes, toggles).
+    fn press_key_on(&mut self, node: &Node, key: &str) -> bool {
         node.scroll_into_view();
         if !node.set_focus() {
             return false;
@@ -2810,7 +2946,7 @@ impl App {
                 // Several links can have the same accessible name.
                 self.focus_info = f.info();
                 self.focus = Some(f);
-                return self.platform.inject(&SyntheticInput::Key("enter".into())).is_ok();
+                return self.platform.inject(&SyntheticInput::Key(key.into())).is_ok();
             }
             std::thread::sleep(Duration::from_millis(15));
         }
@@ -2876,6 +3012,8 @@ impl App {
         if let Some(n) = it.node.clone() {
             let t = it.info.display_text().to_string();
             self.review.load(n.key(), t, 0);
+            // The buffer already knows the object: no extra round trip per arrow.
+            self.watched = Some((n.clone(), it.info.clone()));
             self.navigator = Some(n);
         }
     }
@@ -3266,12 +3404,28 @@ pub fn is_file_manager(app: &str) -> bool {
     )
 }
 
+fn is_toggle_role(role: Role) -> bool {
+    matches!(role, Role::CheckBox | Role::RadioButton | Role::Switch | Role::ToggleButton | Role::Button)
+}
+
+/// 0 to 100 from a progress bar's value ("45", "45%", or 0.45).
+fn progress_percent(value: &str) -> Option<f64> {
+    let v = value.trim();
+    let pct = v.ends_with('%');
+    let n: f64 = v.trim_end_matches('%').trim().parse().ok()?;
+    if !n.is_finite() {
+        return None;
+    }
+    let n = if !pct && n <= 1.0 && v.contains('.') { n * 100.0 } else { n };
+    Some(n.clamp(0.0, 100.0))
+}
+
 fn is_reading_root(info: &NodeInfo) -> bool {
     info.role == Role::WebArea || (info.role == Role::Document && info.states.contains(States::READ_ONLY))
 }
 
 fn widget_owns_focus(info: &NodeInfo) -> bool {
-    matches!(info.role, Role::Toolbar | Role::Menu | Role::MenuBar | Role::Grid | Role::Tree
+    matches!(info.role, Role::Menu | Role::MenuBar | Role::Grid | Role::Tree
         | Role::Embedded | Role::Terminal) || info.states.contains(States::EDITABLE)
 }
 
@@ -3289,7 +3443,7 @@ fn control_needs_keys(info: &NodeInfo, on_focus: bool) -> bool {
             | Terminal | Tree | TreeItem | Menu | MenuBar | TabList | Grid | Embedded)
         || (matches!(info.role, List | ListItem | Row | Cell | RowHeader | ColumnHeader)
             && (on_focus || info.states.contains(States::FOCUSABLE)))
-        || (on_focus && matches!(info.role, RadioButton | Tab | MenuItem | RadioMenuItem | CheckMenuItem | Toolbar))
+        || (on_focus && matches!(info.role, RadioButton | Tab | MenuItem | RadioMenuItem | CheckMenuItem))
 }
 
 /// `SPEECHYAAP_LATENCY` set: log key-to-speech and per-event handling times.
