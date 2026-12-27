@@ -494,3 +494,17 @@ mod tests {
         assert!(parse_pmset("Now drawing from 'AC Power'\n").is_none());
     }
 }
+
+/// Whether VoiceOver is switched on. Its process alone says nothing: on
+/// macOS 27 the system voices (Eloquence among them) start a VoiceOver
+/// process to speak, with VoiceOver itself off.
+pub fn voiceover_enabled() -> bool {
+    autoreleasepool(|_| unsafe {
+        let ws: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        if ws.is_null() {
+            return false;
+        }
+        let on: bool = msg_send![ws, isVoiceOverEnabled];
+        on
+    })
+}

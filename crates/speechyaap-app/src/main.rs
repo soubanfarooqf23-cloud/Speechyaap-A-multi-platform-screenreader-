@@ -171,7 +171,7 @@ fn main() {
         println!("ai agent: {}", speechyaap_agent::providers::from_config(&cfg.agent).map(|m| m.name()).unwrap_or_else(|| "no API key (on-device OCR only)".into()));
         return;
     }
-    if has("--dump-browse") {
+    if has("--dump-browse") || has("--dump-window") {
         // Print the browse-mode buffer of the frontmost window's web page.
         let p = speechyaap_platform::create(&cfg);
         if let Err(e) = p.check_permissions(false) {
@@ -191,7 +191,9 @@ fn main() {
             }
             None
         }
-        let Some(doc) = p.foreground_window().and_then(|w| find(&w, 12)) else {
+        // --dump-window: the whole front window, as reading mode sees an app.
+        let window = has("--dump-window");
+        let Some(doc) = p.foreground_window().and_then(|w| if window { Some(w) } else { find(&w, 12) }) else {
             println!("no web page in the front window");
             return;
         };
