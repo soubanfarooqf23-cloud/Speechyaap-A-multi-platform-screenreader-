@@ -152,6 +152,8 @@ pub struct App {
     /// activation) and what it looked like, so its changes are spoken even
     /// when the app focus is elsewhere.
     watched: Option<(Node, NodeInfo)>,
+    /// The last live region or notification text spoken, and when.
+    last_announcement: Option<(String, Instant)>,
     /// Progress bars announced: key -> (10% bucket, when).
     progress: std::collections::HashMap<u64, (i32, Instant)>,
     last_selection: Option<(u64, Vec<u64>)>,
@@ -267,6 +269,7 @@ impl App {
             dead_check: None,
             activation_before: None,
             watched: None,
+            last_announcement: None,
             progress: Default::default(),
             last_selection: None,
             injected_at: None,
@@ -605,8 +608,12 @@ impl App {
             AppEvent::Focus(node) => self.on_focus(node),
             AppEvent::CapturedKey(g) => self.ui_key(g),
             AppEvent::Foreground { window, app } => self.on_foreground(window, app),
-            AppEvent::ValueChanged(node) => self.on_value_changed(node),
+            AppEvent::ValueChanged(node) => {
+                self.sync_browse_item(&node);
+                self.on_value_changed(node)
+            }
             AppEvent::NameChanged(node) => {
+                self.sync_browse_item(&node);
                 if self.is_focus(&node) {
                     if self.focus_toggle_change(&node) {
                         return;
@@ -621,6 +628,7 @@ impl App {
                 }
             }
             AppEvent::StateChanged(node) => {
+                self.sync_browse_item(&node);
                 if self.is_focus(&node) {
                     let info = node.info();
                     if info.role != self.focus_info.role
@@ -675,6 +683,11 @@ impl App {
             }
             AppEvent::Announcement(_, _) if self.own_console => {}
             AppEvent::Announcement(text, pol) => {
+                // Chrome reports a live region twice when it is created and filled.
+                if self.last_announcement.as_ref().is_some_and(|(t, at)| *t == text && at.elapsed() < Duration::from_millis(1500)) {
+                    return;
+                }
+                self.last_announcement = Some((text.clone(), Instant::now()));
                 self.remember_message(&text);
                 match pol {
                     Politeness::Assertive => {
@@ -873,6 +886,15 @@ impl App {
             self.focus_ancestors.clear();
             self.focus_ancestors.push(w.key());
             self.last_foreground = Some(Instant::now());
+        } else if changed && !app.is_empty() {
+            // The app is active without a window (its last one was closed
+            // with command W, or it was switched to with none open): say so,
+            // never what the app behind it shows.
+            let name = friendly_app_name(&app);
+            let name = if name.is_empty() { app.clone() } else { name.to_string() };
+            self.say_now(if profile_changed { name } else { format!("{name}, no windows") });
+            self.focus_ancestors.clear();
+            self.last_foreground = Some(Instant::now());
         }
         // UIA and AT-SPI may deliver the focus event before the foreground
         // event. Restore the current control if it belongs to the new app.
@@ -907,6 +929,15 @@ impl App {
         // flashes the menu and refocuses the same list: don't read that.
         if self.injected_at.is_some_and(|t| t.elapsed() < Duration::from_millis(180))
             && matches!(info.role, Role::MenuItem | Role::Menu | Role::MenuBar)
+        {
+            return;
+        }
+        // A command shortcut (command W, command S) flashes its menu in the
+        // menu bar; no menu was opened, so there is nothing to read.
+        if matches!(info.role, Role::MenuItem | Role::Menu | Role::MenuBar)
+            && self.open_menus.is_empty()
+            && !self.router.native_menu.load(Ordering::Relaxed)
+            && self.last_key.is_some_and(|(g, t)| t.elapsed() < Duration::from_millis(400) && g.mods.has(Mods::META) && !matches!(g.key, Key::F(_)))
         {
             return;
         }
@@ -1543,6 +1574,21 @@ impl App {
             self.say_now(t);
         }
         self.focus_info = info;
+    }
+
+    /// A control in the browse buffer changed (a toggle relabelled itself):
+    /// the cursor reads the new label and state, not the old ones. Text
+    /// changes rebuild the buffer elsewhere; this skips them.
+    fn sync_browse_item(&mut self, node: &Node) {
+        let key = node.key();
+        let Some(i) = self.browse.as_ref().and_then(|b| b.find_node(key)) else { return };
+        let info = node.info();
+        if info.role.is_editable_text() || matches!(info.role, Role::StaticText | Role::Terminal) {
+            return;
+        }
+        if let Some(b) = self.browse.as_mut() {
+            b.items[i].info = info;
+        }
     }
 
     /// Starts watching `node` for changes (see `watched`).
@@ -2542,6 +2588,8 @@ impl App {
                     }
                     // Focus first so the page sees a real activation target.
                     if matches!(role, Role::Link | Role::Button | Role::ToggleButton | Role::MenuButton | Role::CheckBox | Role::RadioButton | Role::Switch | Role::Tab) {
+                        // The cursor already read it: the focus that follows is ours.
+                        self.quiet_focus = Some((node.key(), Instant::now()));
                         node.set_focus();
                     }
                     // The change itself is announced by the watch on the node.

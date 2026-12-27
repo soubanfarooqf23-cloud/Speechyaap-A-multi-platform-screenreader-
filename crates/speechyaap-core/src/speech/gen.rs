@@ -42,7 +42,8 @@ fn state_words(info: &NodeInfo) -> Vec<&'static str> {
     let s = info.states;
     let mut out = vec![];
     let checkable = matches!(info.role, Role::CheckBox | Role::CheckMenuItem | Role::Switch | Role::RadioButton | Role::RadioMenuItem)
-        || s.contains(States::CHECKABLE);
+        || (s.contains(States::CHECKABLE) && info.role != Role::ToggleButton);
+    // A toggle button is pressed or not pressed, never "checked" as well.
     if checkable {
         if s.contains(States::HALF_CHECKED) {
             out.push("half checked");

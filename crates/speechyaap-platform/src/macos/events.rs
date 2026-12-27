@@ -312,7 +312,10 @@ pub fn focused_app_pid() -> Option<i32> {
     let sw = system_wide();
     match sw.get_element("AXFocusedApplication") {
         Some(app) => Some(app.pid()),
-        None => super::system::front_window_pid().or_else(super::system::frontmost_pid),
+        // An app whose last window closed is still the active app, though the
+        // system-wide element no longer names it and another app owns the
+        // frontmost window: ask AppKit first.
+        None => super::system::frontmost_pid().or_else(super::system::front_window_pid),
     }
 }
 
@@ -331,6 +334,8 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
         let mut banner_walked = Instant::now();
         let mut current_pid: Option<i32> = None;
         let mut last_focus = None;
+        // Whether the active app had a window at the last look (see below).
+        let mut had_window = true;
         let mut last_owner: Option<i32> = None;
         let mut last_focus_check = Instant::now();
         let mut last_mouse: Option<(i64, i64)> = None;
@@ -339,6 +344,12 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
         while !stop.load(Ordering::Relaxed) {
             let pid = focused_app_pid();
             if pid != current_pid {
+                log::debug!(
+                    "active app: {pid:?} (ax {:?}, front window {:?}, workspace {:?})",
+                    system_wide().get_element("AXFocusedApplication").map(|a| a.pid()),
+                    super::system::front_window_pid(),
+                    super::system::frontmost_pid()
+                );
                 current_pid = pid;
                 ACTIVE_PID.with(|active| active.set(pid));
                 last_focus = None;
@@ -348,6 +359,7 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
                     ensure_observed(&mut observed, &mut tries, pid);
                     let app = application(pid);
                     let win = app.get_element("AXFocusedWindow").map(|w| Arc::new(w) as Node);
+                    had_window = win.is_some();
                     let _ = sink.send(AppEvent::Foreground { window: win, app: app.get_string("AXTitle") });
                     if let Some(f) = app.get_element("AXFocusedUIElement") {
                         last_focus = Some(speechyaap_core::model::Accessible::key(&f));
@@ -409,6 +421,7 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
                     ensure_observed(&mut observed, &mut tries, pid);
                 }
                 if let Some(f) = focus {
+                    had_window = true;
                     // Same element as last tick: nothing new to learn (no pid IPC).
                     let key = speechyaap_core::model::Accessible::key(&f);
                     if last_focus != Some(key) {
@@ -424,6 +437,16 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
                     }
                 } else {
                     last_focus = None;
+                    // Focus vanished: if the app closed its last window (command W),
+                    // it is still active with nothing to show. Say so once.
+                    if let Some(pid) = current_pid {
+                        let app = application(pid);
+                        let has = app.get_element("AXFocusedWindow").is_some();
+                        if had_window && !has {
+                            let _ = sink.send(AppEvent::Foreground { window: None, app: app.get_string("AXTitle") });
+                        }
+                        had_window = has;
+                    }
                 }
             }
 
