@@ -402,26 +402,6 @@ pub fn front_window_pid() -> Option<i32> {
     }
 }
 
-/// Whether `pid` owns an on-screen normal (layer 0) window.
-pub fn has_onscreen_window(pid: i32) -> bool {
-    use super::ffi::*;
-    const ON_SCREEN_ONLY: u32 = 1;
-    const EXCLUDE_DESKTOP: u32 = 1 << 4;
-    unsafe {
-        let Some(arr) = CF::owned(CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP, 0) as CFTypeRef) else { return false };
-        let (k_layer, k_pid, k_alpha) = (cfstr("kCGWindowLayer"), cfstr("kCGWindowOwnerPID"), cfstr("kCGWindowAlpha"));
-        for d in arr.array() {
-            let get = |k: &CF| CF::retained(CFDictionaryGetValue(d.0 as CFDictionaryRef, k.0));
-            let layer = get(&k_layer).and_then(|v| v.as_i64()).unwrap_or(-1);
-            let alpha = get(&k_alpha).and_then(|v| v.as_f64()).unwrap_or(1.0);
-            if layer == 0 && alpha > 0.0 && get(&k_pid).and_then(|v| v.as_i64()) == Some(pid as i64) {
-                return true;
-            }
-        }
-        false
-    }
-}
-
 /// PID of the frontmost app from NSWorkspace. AppKit needs no accessibility
 /// IPC, so this works even when the system-wide AX element doesn't answer.
 pub fn frontmost_pid() -> Option<i32> {

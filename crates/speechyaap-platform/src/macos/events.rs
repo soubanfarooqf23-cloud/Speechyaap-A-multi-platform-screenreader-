@@ -308,24 +308,25 @@ fn observe_app(pid: i32) -> Option<Observed> {
     }
 }
 
+/// The last app the system named as active (see `focused_app_pid`).
+static LAST_ACTIVE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
 pub fn focused_app_pid() -> Option<i32> {
     let sw = system_wide();
-    match sw.get_element("AXFocusedApplication") {
-        Some(app) => Some(app.pid()),
-        // An app whose last window closed is still the active app, though the
-        // system-wide element no longer names it and another app owns the
-        // frontmost window: ask AppKit first.
-        None => {
-            let (fw, ws) = (super::system::front_window_pid(), super::system::frontmost_pid());
-            match (fw, ws) {
-                (fw, None) => fw,
-                (fw, Some(ws)) if fw.is_none() || fw == Some(ws) => Some(ws),
-                // The workspace's app owns no window: its last one closed.
-                // Otherwise NSWorkspace may be stale off the main thread.
-                (fw, Some(ws)) => if super::system::has_onscreen_window(ws) { fw } else { Some(ws) },
-            }
-        }
+    if let Some(app) = sw.get_element("AXFocusedApplication") {
+        let pid = app.pid();
+        LAST_ACTIVE.store(pid, Ordering::Relaxed);
+        return Some(pid);
     }
+    // The system names no app while the active one shows no window (its
+    // last one was closed with command W). Ask that app itself: it says
+    // whether it is still frontmost, where the owner of the frontmost
+    // window is another app and NSWorkspace can lag off the main thread.
+    let last = LAST_ACTIVE.load(Ordering::Relaxed);
+    if last > 0 && application(last).get("AXFrontmost").and_then(|v| v.as_bool()) == Some(true) {
+        return Some(last);
+    }
+    super::system::front_window_pid().or_else(super::system::frontmost_pid)
 }
 
 pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBool>) -> std::io::Result<()> {

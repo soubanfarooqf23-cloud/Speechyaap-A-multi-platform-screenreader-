@@ -158,6 +158,8 @@ pub struct App {
     watched: Option<(Node, NodeInfo)>,
     /// The last live region or notification text spoken, and when.
     last_announcement: Option<(String, Instant)>,
+    /// When a toggle outside the cursor was last announced (see `sync_browse_item`).
+    background_toggle_at: Option<Instant>,
     /// Progress bars announced: key -> (10% bucket, when).
     progress: std::collections::HashMap<u64, (i32, Instant)>,
     last_selection: Option<(u64, Vec<u64>)>,
@@ -276,6 +278,7 @@ impl App {
             change_spoken: Default::default(),
             watched: None,
             last_announcement: None,
+            background_toggle_at: None,
             progress: Default::default(),
             last_selection: None,
             injected_at: None,
@@ -1601,6 +1604,20 @@ impl App {
         let old = self.browse.as_mut().filter(|b| i < b.items.len()).map(|b| std::mem::replace(&mut b.items[i].info, info.clone()));
         if let Some(old) = old {
             self.note_change(key, &old, &info);
+            // A toggle elsewhere on the page or window changed state (Meet's
+            // microphone, switched by its shortcut while the cursor is on
+            // something else): say so. Only state changes, never labels, and
+            // at most one every 400 ms, so "select all" cannot flood.
+            let followed = self.is_focus(node) || self.watched.as_ref().is_some_and(|(w, _)| w.key() == key);
+            let toggle = matches!(info.role, Role::CheckBox | Role::Switch | Role::ToggleButton);
+            if !followed && toggle && !is_secret(&info) && state_change_for(info.role, old.states, info.states).is_some()
+                && !self.background_toggle_at.is_some_and(|t| t.elapsed() < Duration::from_millis(400))
+            {
+                self.background_toggle_at = Some(Instant::now());
+                let name = process(&info.name, self.cfg.speech.symbol_level);
+                let state = state_change_for(info.role, old.states, info.states).unwrap_or_default();
+                self.say_now(if name.is_empty() { state } else { format!("{name}, {state}") });
+            }
         }
     }
 
