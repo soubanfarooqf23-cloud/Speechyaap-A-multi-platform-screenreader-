@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Meet Test: mic on, camera on</title>
+<style>
+  button { font-size: 18px; margin: 6px; padding: 8px 14px; }
+  [aria-pressed="false"] { background: #c33; color: #fff; }
+</style>
+</head>
+<body>
+<h1>Meet Test Call</h1>
+<p>A call page that behaves like Google Meet.</p>
+<!-- Like Meet: real buttons with aria-pressed, whose handlers listen for
+     pointer and keyboard events only, so an accessibility "press" (a
+     synthetic click) is accepted and ignored. The label changes a moment
+     later, the way Meet relabels "Turn off microphone". -->
+<div role="toolbar" aria-label="Call controls">
+  <button id="mic" aria-pressed="true" aria-label="Turn off microphone">Mic</button>
+  <button id="cam" aria-pressed="true" aria-label="Turn off camera">Camera</button>
+  <button id="hand" aria-label="Raise hand">Hand</button>
+  <button id="leave" aria-label="Leave call">Leave</button>
+</div>
+<h2>Upload</h2>
+<div role="progressbar" id="bar" aria-label="Uploading recording" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
+<button id="start">Start upload</button>
+<p>End of page.</p>
+<div id="toast" role="status" aria-live="polite"></div>
+<script>
+const state = { mic: true, cam: true };
+function title() { document.title = `Meet Test: mic ${state.mic ? "on" : "off"}, camera ${state.cam ? "on" : "off"}`; }
+function toggle(id) {
+  state[id] = !state[id];
+  const b = document.getElementById(id);
+  const what = id === "mic" ? "microphone" : "camera";
+  setTimeout(() => {
+    b.setAttribute("aria-pressed", String(state[id]));
+    b.setAttribute("aria-label", `Turn ${state[id] ? "off" : "on"} ${what}`);
+    title();
+  }, 150);
+}
+function wire(id, fn) {
+  const b = document.getElementById(id);
+  b.addEventListener("pointerup", fn);
+  b.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fn(); } });
+}
+wire("mic", () => toggle("mic"));
+wire("cam", () => toggle("cam"));
+wire("hand", () => { const t = document.getElementById("toast"); t.textContent = ""; setTimeout(() => t.textContent = "You raised your hand", 50); });
+document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "d") { e.preventDefault(); toggle("mic"); }
+  if ((e.ctrlKey || e.metaKey) && e.key === "e") { e.preventDefault(); toggle("cam"); }
+});
+document.getElementById("start").addEventListener("click", () => {
+  const bar = document.getElementById("bar");
+  let v = 0;
+  const t = setInterval(() => {
+    v += 10;
+    bar.setAttribute("aria-valuenow", String(v));
+    if (v >= 100) { clearInterval(t); document.getElementById("toast").textContent = "Upload complete"; }
+  }, 400);
+});
+setTimeout(() => { document.getElementById("toast").textContent = "Alex joined the call"; }, 6000);
+</script>
+</body>
+</html>

@@ -235,7 +235,7 @@ pub struct EventThread {
     pub follow_mouse: Arc<AtomicBool>,
 }
 
-const CHROMIUM_APPS: &[&str] = &["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium", "Opera", "Vivaldi", "Arc"];
+const CHROMIUM_APPS: &[&str] = &["Google Chrome", "Chrome", "Microsoft Edge", "Brave Browser", "Chromium", "Opera", "Vivaldi", "Arc"];
 
 extern "C" {
     fn proc_pidpath(pid: i32, buf: *mut u8, size: u32) -> i32;
@@ -256,6 +256,15 @@ fn is_chromium_based(pid: i32) -> bool {
     let Ok(entries) = std::fs::read_dir(frameworks) else { return false };
     entries.flatten().any(|e| {
         let n = e.file_name().to_string_lossy().to_lowercase();
+        // Google Chrome keeps its helpers inside its framework bundle.
+        if n.ends_with(".framework") {
+            let fw = e.path();
+            return [fw.join("Helpers"), fw.join("Versions/Current/Helpers")].iter().any(|d| {
+                std::fs::read_dir(d).is_ok_and(|it| {
+                    it.flatten().any(|h| h.file_name().to_string_lossy().to_lowercase().ends_with("helper (renderer).app"))
+                })
+            });
+        }
         n.contains("electron") || n.contains("chromium") || n.contains("libcef") || n.starts_with("cef")
             // Every Chromium-based app ships its renderer as a helper app.
             || n.ends_with("helper (renderer).app")
@@ -299,12 +308,25 @@ fn observe_app(pid: i32) -> Option<Observed> {
     }
 }
 
+/// The last app the system named as active (see `focused_app_pid`).
+static LAST_ACTIVE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
 pub fn focused_app_pid() -> Option<i32> {
     let sw = system_wide();
-    match sw.get_element("AXFocusedApplication") {
-        Some(app) => Some(app.pid()),
-        None => super::system::front_window_pid().or_else(super::system::frontmost_pid),
+    if let Some(app) = sw.get_element("AXFocusedApplication") {
+        let pid = app.pid();
+        LAST_ACTIVE.store(pid, Ordering::Relaxed);
+        return Some(pid);
     }
+    // The system names no app while the active one shows no window (its
+    // last one was closed with command W). Ask that app itself: it says
+    // whether it is still frontmost, where the owner of the frontmost
+    // window is another app and NSWorkspace can lag off the main thread.
+    let last = LAST_ACTIVE.load(Ordering::Relaxed);
+    if last > 0 && application(last).get("AXFrontmost").and_then(|v| v.as_bool()) == Some(true) {
+        return Some(last);
+    }
+    super::system::front_window_pid().or_else(super::system::frontmost_pid)
 }
 
 pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBool>) -> std::io::Result<()> {
@@ -322,6 +344,8 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
         let mut banner_walked = Instant::now();
         let mut current_pid: Option<i32> = None;
         let mut last_focus = None;
+        // Whether the active app had a window at the last look (see below).
+        let mut had_window = true;
         let mut last_owner: Option<i32> = None;
         let mut last_focus_check = Instant::now();
         let mut last_mouse: Option<(i64, i64)> = None;
@@ -330,6 +354,12 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
         while !stop.load(Ordering::Relaxed) {
             let pid = focused_app_pid();
             if pid != current_pid {
+                log::debug!(
+                    "active app: {pid:?} (ax {:?}, front window {:?}, workspace {:?})",
+                    system_wide().get_element("AXFocusedApplication").map(|a| a.pid()),
+                    super::system::front_window_pid(),
+                    super::system::frontmost_pid()
+                );
                 current_pid = pid;
                 ACTIVE_PID.with(|active| active.set(pid));
                 last_focus = None;
@@ -339,6 +369,7 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
                     ensure_observed(&mut observed, &mut tries, pid);
                     let app = application(pid);
                     let win = app.get_element("AXFocusedWindow").map(|w| Arc::new(w) as Node);
+                    had_window = win.is_some();
                     let _ = sink.send(AppEvent::Foreground { window: win, app: app.get_string("AXTitle") });
                     if let Some(f) = app.get_element("AXFocusedUIElement") {
                         last_focus = Some(speechyaap_core::model::Accessible::key(&f));
@@ -400,6 +431,7 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
                     ensure_observed(&mut observed, &mut tries, pid);
                 }
                 if let Some(f) = focus {
+                    had_window = true;
                     // Same element as last tick: nothing new to learn (no pid IPC).
                     let key = speechyaap_core::model::Accessible::key(&f);
                     if last_focus != Some(key) {
@@ -415,6 +447,15 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
                     }
                 } else {
                     last_focus = None;
+                    // Focus vanished: if the app closed its last window (command W),
+                    // it is still active with nothing to show. Say so once.
+                    if let Some(pid) = current_pid.filter(|_| had_window) {
+                        let app = application(pid);
+                        if app.get_element("AXFocusedWindow").is_none() {
+                            let _ = sink.send(AppEvent::Foreground { window: None, app: app.get_string("AXTitle") });
+                            had_window = false;
+                        }
+                    }
                 }
             }
 

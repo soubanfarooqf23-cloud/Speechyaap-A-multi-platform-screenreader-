@@ -227,6 +227,7 @@ impl Platform for MacPlatform {
     }
     fn other_screen_reader(&self) -> Option<(String, String)> {
         let running = std::process::Command::new("/usr/bin/pgrep").args(["-x", "VoiceOver"]).output().ok().is_some_and(|o| o.status.success());
+        let running = running && system::voiceover_enabled();
         running.then(|| ("VoiceOver".to_string(), "press Command F5".to_string()))
     }
 

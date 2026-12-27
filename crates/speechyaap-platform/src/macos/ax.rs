@@ -214,6 +214,11 @@ fn action_label(id: &str) -> Option<String> {
     )
 }
 
+/// aria-pressed buttons: AXCheckBox whose role description is "toggle button".
+fn is_toggle_button(role: &str, role_desc: &str) -> bool {
+    role == "AXCheckBox" && role_desc.trim().eq_ignore_ascii_case("toggle button")
+}
+
 pub fn map_role(role: &str, subrole: &str) -> Role {
     match (role, subrole) {
         ("AXButton", "AXToggle") => Role::ToggleButton,
@@ -330,6 +335,15 @@ impl Accessible for MacNode {
         unsafe { CFHash(self.el.0) as u64 }
     }
 
+    fn role(&self) -> Role {
+        let role_s = self.get_string("AXRole");
+        let role = map_role(&role_s, &self.get_string("AXSubrole"));
+        if role_s == "AXTextArea" && (self.get_string("AXDescription") == "shell" || is_terminal_pid(self.pid())) {
+            return Role::Terminal;
+        }
+        role
+    }
+
     // The body reads the attributes (with early returns); tidy runs on every result.
     #[allow(clippy::redundant_closure_call)]
     fn info(&self) -> NodeInfo {
@@ -340,6 +354,10 @@ impl Accessible for MacNode {
         let role_s = s(I_ROLE);
         let sub = s(I_SUBROLE);
         let mut role = map_role(&role_s, &sub);
+        // Chrome exposes aria-pressed buttons as AXCheckBox with no toggle subrole.
+        if is_toggle_button(&role_s, &s(I_ROLEDESC)) {
+            role = Role::ToggleButton;
+        }
         // Terminal.app names its text view "shell"; other terminal apps
         // (iTerm2, Warp, Ghostty...) are recognised by their process.
         if role_s == "AXTextArea" && (s(I_DESC) == "shell" || is_terminal_pid(self.pid())) {
@@ -772,6 +790,9 @@ mod tests {
         assert_eq!(map_role("AXGroup", "AXLandmarkMain"), Role::Landmark);
     assert_eq!(map_role("AXGroup", "AXWebApplication"), Role::Embedded);
         assert_eq!(map_role("AXWhatever", ""), Role::Unknown);
+        assert!(is_toggle_button("AXCheckBox", " Toggle Button "));
+        assert!(!is_toggle_button("AXCheckBox", "checkbox"));
+        assert!(!is_toggle_button("AXButton", "toggle button"));
     }
     #[test]
     fn utf16() {

@@ -24,11 +24,12 @@ pub struct TNode {
     kids: Mutex<Vec<Arc<TNode>>>,
     parent: Mutex<Weak<TNode>>,
     activated: Mutex<u32>,
+    app: Mutex<String>,
 }
 
 impl TNode {
     fn new(id: u64, info: NodeInfo) -> Arc<TNode> {
-        Arc::new(TNode { id, info: Mutex::new(info), text: Mutex::new(None), kids: Default::default(), parent: Default::default(), activated: Mutex::new(0) })
+        Arc::new(TNode { id, info: Mutex::new(info), text: Mutex::new(None), kids: Default::default(), parent: Default::default(), activated: Mutex::new(0), app: Default::default() })
     }
     fn add(self: &Arc<Self>, c: Arc<TNode>) -> Arc<TNode> {
         *c.parent.lock().unwrap() = Arc::downgrade(self);
@@ -66,6 +67,9 @@ impl Accessible for TNode {
     fn activate(&self) -> bool {
         *self.activated.lock().unwrap() += 1;
         true
+    }
+    fn app_name(&self) -> String {
+        self.app.lock().unwrap().clone()
     }
     fn set_focus(&self) -> bool {
         !self.info.lock().unwrap().states.contains(States::UNAVAILABLE)
@@ -483,7 +487,124 @@ pub fn run(audible: Option<Box<dyn Synth>>) -> Report {
     let toolbar = web.add(node(Role::Toolbar, "Actions"));
     let tool = toolbar.add(node(Role::Button, "Bold"));
     step(&mut app, AppEvent::Focus(tool.clone()));
-    expect("toolbar button receives native arrows", vec![routes("rightArrow", Decision::Pass).to_string()], &|t| t == "true");
+    expect("toolbar button keeps reading mode (browse stays on)", vec![routes("rightArrow", Decision::Swallow).to_string()], &|t| t == "true");
+    // Meet-style toggle in a toolbar: focus on it must not switch to focus mode.
+    let mic = toolbar.add(node(Role::ToggleButton, "Turn off microphone"));
+    mic.info.lock().unwrap().states = States::CHECKABLE | States::PRESSED;
+    step(&mut app, AppEvent::Focus(mic.clone()));
+    expect("toggle button in a toolbar keeps browse mode", vec![routes("h", Decision::Swallow).to_string()], &|t| t == "true");
+    step(&mut app, AppEvent::Focus(bogus.clone()));
+    step(&mut app, AppEvent::TextChanged(web.clone()));
+    step(&mut app, cmd(C::BrowseTop, 0));
+    for _ in 0..6 {
+        let s = step(&mut app, cmd(C::NextButton, 0));
+        if s.iter().any(|t| t.contains("microphone")) {
+            break;
+        }
+    }
+    // Its press is ignored: Speechyaap sends a real space key.
+    *platform.focus.lock().unwrap() = Some(mic.clone());
+    platform.injected.lock().unwrap().clear();
+    step(&mut app, cmd(C::BrowseActivate, 0));
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_millis(2500) {
+        if let Ok(e) = rx.recv_timeout(Duration::from_millis(50)) {
+            let check = matches!(&e, AppEvent::ActivateCheck(n, _, _, 1) if n.key() == mic.key());
+            app.handle(e);
+            if check {
+                break;
+            }
+        }
+    }
+    let sent = platform.injected.lock().unwrap().contains(&SyntheticInput::Key("space".into()));
+    expect("activating an ignored toggle sends a real space key", vec![sent.to_string()], &|t| t == "true");
+    // The page flips label and state together while focus is elsewhere: one utterance.
+    step(&mut app, AppEvent::Focus(bogus.clone()));
+    {
+        let mut i = mic.info.lock().unwrap();
+        i.name = "Turn on microphone".into();
+        i.states.remove(States::PRESSED);
+    }
+    let s = step(&mut app, AppEvent::NameChanged(mic.clone()));
+    expect("watched toggle: label and state in one utterance", s, &|t| t == "Turn on microphone, not pressed");
+    let s = step(&mut app, AppEvent::StateChanged(mic.clone()));
+    expect("watched toggle: second event stays silent", vec![s.len().to_string()], &|t| t == "0");
+    // Double activation, flooding and per-node before-state.
+    let cam = web.add(node(Role::ToggleButton, "Turn off camera"));
+    cam.info.lock().unwrap().states = States::CHECKABLE | States::PRESSED;
+    let send = web.add(node(Role::Button, "Submit form"));
+    let vol = web.add(node(Role::Slider, "Volume"));
+    vol.info.lock().unwrap().value = "10".into();
+    step(&mut app, AppEvent::Focus(bogus.clone()));
+    step(&mut app, AppEvent::TextChanged(web.clone()));
+    let go_to = |app: &mut App, name: &str, c: C| {
+        step(app, cmd(C::BrowseTop, 0));
+        for _ in 0..12 {
+            if step(app, cmd(c, 0)).iter().any(|t| t.contains(name)) {
+                return true;
+            }
+        }
+        false
+    };
+    // 1c: a pressed button that shows no change is never pressed twice.
+    let found = go_to(&mut app, "Submit form", C::NextButton);
+    platform.injected.lock().unwrap().clear();
+    *platform.focus.lock().unwrap() = Some(send.clone());
+    step(&mut app, cmd(C::BrowseActivate, 0));
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_millis(1200) {
+        if let Ok(e) = rx.recv_timeout(Duration::from_millis(50)) {
+            app.handle(e);
+        }
+    }
+    let inj = platform.injected.lock().unwrap().len();
+    expect("pressed button with no visible change gets no key or click", vec![format!("{} {} {}", found, *send.activated.lock().unwrap(), inj)], &|t| t == "true 1 0");
+    // 1a: two quick toggle presses each keep their own before-state.
+    let f1 = go_to(&mut app, "camera", C::NextButton);
+    *platform.focus.lock().unwrap() = Some(cam.clone());
+    step(&mut app, cmd(C::BrowseActivate, 0));
+    mic.info.lock().unwrap().states.insert(States::PRESSED);
+    let f2 = go_to(&mut app, "microphone", C::NextButton);
+    platform.injected.lock().unwrap().clear();
+    *platform.focus.lock().unwrap() = Some(mic.clone());
+    step(&mut app, cmd(C::BrowseActivate, 0));
+    cam.info.lock().unwrap().states.remove(States::PRESSED);
+    mic.info.lock().unwrap().states.remove(States::PRESSED);
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_millis(1500) {
+        if let Ok(e) = rx.recv_timeout(Duration::from_millis(50)) {
+            app.handle(e);
+        }
+    }
+    let inj = platform.injected.lock().unwrap().len();
+    expect("two quick toggle presses keep their own before-state", vec![format!("{} {} {}", f1, f2, inj)], &|t| t == "true true 0");
+    // 2: a watched slider ticking within a second is spoken once; a state change always.
+    let fv = go_to(&mut app, "Volume", C::NextFormField);
+    let mut spoken = 0;
+    for v in ["11", "12", "13", "14", "15"] {
+        vol.info.lock().unwrap().value = v.into();
+        vol.info.lock().unwrap().name = format!("Volume {v}");
+        spoken += step(&mut app, AppEvent::ValueChanged(vol.clone())).len();
+    }
+    expect("ticking watched slider is spoken once a second", vec![format!("{} {}", fv, spoken)], &|t| t == "true 1");
+    vol.info.lock().unwrap().states.insert(States::UNAVAILABLE);
+    let s = step(&mut app, AppEvent::StateChanged(vol.clone()));
+    expect("state change on a watched slider is spoken at once", vec![s.len().to_string()], &|t| t == "1");
+    for n in [&cam, &send, &vol] {
+        web.kids.lock().unwrap().retain(|k| k.id != n.id);
+    }
+    step(&mut app, AppEvent::Focus(bogus.clone()));
+    step(&mut app, AppEvent::TextChanged(web.clone()));
+    // A progress bar of the foreground app, nobody's focus.
+    let pb = web.add(node(Role::ProgressBar, "Download"));
+    *pb.app.lock().unwrap() = "Notes".into();
+    pb.info.lock().unwrap().value = "40".into();
+    let s = step(&mut app, AppEvent::ValueChanged(pb.clone()));
+    expect("background progress bar announced", s, &|t| t == "Download 40 percent");
+    pb.info.lock().unwrap().value = "100".into();
+    let s = step(&mut app, AppEvent::ValueChanged(pb.clone()));
+    expect("background progress bar completion announced", s, &|t| t == "Download complete");
+    web.kids.lock().unwrap().retain(|n| n.id != pb.id);
     let shell = window.add(node(Role::WebArea, "Settings"));
     let apply = shell.add(node(Role::Button, "Apply"));
     step(&mut app, AppEvent::Focus(apply.clone()));
@@ -567,6 +688,24 @@ pub fn run(audible: Option<Box<dyn Synth>>) -> Report {
     *platform.focus.lock().unwrap() = Some(link.clone());
     let s = step(&mut app, cmd(C::NextButton, 0));
     expect("quick nav B", s, &|t| t == "Send message, button");
+    // Pressing a button from browse mode: the focus it gets is not read again.
+    platform.injected.lock().unwrap().clear();
+    step(&mut app, cmd(C::BrowseActivate, 0));
+    std::thread::sleep(Duration::from_millis(650));
+    step(&mut app, AppEvent::KeyActivity);
+    let sendbtn = web.kids.lock().unwrap().iter().find(|n| n.info().name == "Send message").cloned().unwrap();
+    *platform.focus.lock().unwrap() = Some(sendbtn.clone());
+    let s = step(&mut app, AppEvent::Focus(sendbtn.clone()));
+    expect("browse activate: its own focus is not read again", vec![format!("[{}]", s.join(" "))], &|t| t == "[]");
+    // A control in the buffer that is neither focus nor watched: its new name is read.
+    let mute = web.add(node(Role::Button, "Mute"));
+    step(&mut app, cmd(C::BrowseRefresh, 0));
+    mute.info.lock().unwrap().name = "Unmute".into();
+    step(&mut app, AppEvent::NameChanged(mute.clone()));
+    let s = step(&mut app, cmd(C::BrowseBottom, 0));
+    expect("browse buffer item picks up a new name", s, &|t| t.contains("Unmute"));
+    web.kids.lock().unwrap().retain(|k| k.id != mute.id);
+    step(&mut app, cmd(C::BrowseRefresh, 0));
     let s = step(&mut app, cmd(C::ToggleBrowseMode, 0));
     expect("speechyaap+space to focus mode", s, &|t| t == "focus mode");
     expect("explicit focus mode passes Escape to the app", vec![routes("escape", Decision::Pass).to_string()], &|t| t == "true");
@@ -1216,6 +1355,32 @@ pub fn run(audible: Option<Box<dyn Synth>>) -> Report {
     expect("add-on key runs its command", s, &|t| t == "hello from an add-on");
     let _ = std::fs::remove_dir_all(&addon_dir);
     step(&mut app, cmd(C::AddonsReload, 0));
+
+    // ---- App without windows, command-key menu flash, announcement dedupe.
+    step(&mut app, AppEvent::Foreground { window: Some(window.clone()), app: "Calendar".into() });
+    let s = step(&mut app, AppEvent::Foreground { window: None, app: "Calendar".into() });
+    expect("last window closed: app, no windows", s, &|t| t == "Calendar, no windows");
+    let s = step(&mut app, AppEvent::Foreground { window: None, app: "Mail".into() });
+    expect("app without windows: just its name", vec![s.join(" | ")], &|t| t == "Mail");
+    step(&mut app, AppEvent::Foreground { window: Some(window.clone()), app: "Notes".into() });
+    let m1 = node(Role::MenuItem, "Close Window");
+    let m2 = node(Role::MenuItem, "Save");
+    step(&mut app, AppEvent::KeyPassed(g("meta+w")));
+    let s = step(&mut app, AppEvent::Focus(m1.clone()));
+    expect("command key menu flash is not read", vec![format!("[{}]", s.join(" "))], &|t| t == "[]");
+    std::thread::sleep(Duration::from_millis(450));
+    let s = step(&mut app, AppEvent::Focus(m2.clone()));
+    expect("menu focus without a command key is read", s, &|t| t.contains("Save"));
+    let s = step(&mut app, AppEvent::Announcement("Camera is off".into(), Politeness::Polite));
+    expect("announcement is spoken", s, &|t| t.contains("Camera is off"));
+    let s = step(&mut app, AppEvent::Announcement("Camera is off".into(), Politeness::Polite));
+    expect("same announcement twice is spoken once", vec![format!("[{}]", s.join(" "))], &|t| t == "[]");
+    let s = step(&mut app, AppEvent::Announcement("Microphone is on".into(), Politeness::Polite));
+    expect("a different announcement is spoken", s, &|t| t.contains("Microphone is on"));
+    step(&mut app, AppEvent::Announcement("Call ended".into(), Politeness::Assertive));
+    let s = step(&mut app, AppEvent::Announcement("Call ended".into(), Politeness::Assertive));
+    expect("assertive announcement is never deduped", s, &|t| t.contains("Call ended"));
+    step(&mut app, AppEvent::Foreground { window: Some(window.clone()), app: "Terminal".into() });
 
     let s = step(&mut app, cmd(C::CycleSpeechMode, 0));
     expect("speech mode beeps", s, &|t| t == "speech mode beeps");

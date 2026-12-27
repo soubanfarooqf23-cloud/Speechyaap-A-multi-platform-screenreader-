@@ -55,6 +55,8 @@ pub struct BrowseBuffer {
     /// Built from an application window (explore mode), not a web page:
     /// sections are app panes, list items say their position.
     pub app: bool,
+    /// Node key -> item index, built by `build`; verified on every lookup.
+    pub index: std::collections::HashMap<u64, usize>,
 }
 
 fn is_marker_role(r: Role) -> bool {
@@ -374,6 +376,11 @@ impl BrowseBuffer {
             }
         }
         buf.finish();
+        for (i, it) in buf.items.iter().enumerate() {
+            if let (false, Some(n)) = (it.marker, it.node.as_ref()) {
+                buf.index.entry(n.key()).or_insert(i);
+            }
+        }
         buf
     }
 
@@ -881,6 +888,12 @@ impl BrowseBuffer {
 
     /// Re-position after a rebuild (page update) near the same item.
     pub fn find_node(&self, key: u64) -> Option<usize> {
+        // The index is only a hint: items are public and may have been edited.
+        if let Some(&i) = self.index.get(&key) {
+            if self.items.get(i).is_some_and(|it| !it.marker && it.node.as_ref().is_some_and(|n| n.key() == key)) {
+                return Some(i);
+            }
+        }
         self.items.iter().position(|it| !it.marker && it.node.as_ref().is_some_and(|n| n.key() == key))
     }
 }

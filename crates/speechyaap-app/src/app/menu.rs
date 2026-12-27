@@ -74,6 +74,7 @@ pub enum Tg {
     BrowseAuto,
     AutoExplore,
     ModeSounds,
+    ProgressBars,
     AutoSayAll,
     Desc,
     Pos,
@@ -255,6 +256,7 @@ impl App {
                 t(Tg::BrowseAuto, "Use browse mode automatically in readable documents", c.general.browse_mode_auto),
                 t(Tg::AutoExplore, "Move through every application with the arrow keys", c.general.auto_explore),
                 t(Tg::ModeSounds, "Play a sound when switching between reading and typing", c.general.mode_sounds),
+                t(Tg::ProgressBars, "Announce progress bars", c.general.announce_progress_bars),
                 t(Tg::AutoSayAll, "Read the page automatically when it loads", c.general.auto_say_all),
             ],
             MenuId::Objects => vec![
@@ -528,6 +530,7 @@ impl App {
             Tg::BrowseAuto => c.general.browse_mode_auto = v,
             Tg::AutoExplore => c.general.auto_explore = v,
             Tg::ModeSounds => c.general.mode_sounds = v,
+            Tg::ProgressBars => c.general.announce_progress_bars = v,
             Tg::AutoSayAll => c.general.auto_say_all = v,
             Tg::Desc => c.speech.report_description = v,
             Tg::Pos => c.speech.report_position = v,

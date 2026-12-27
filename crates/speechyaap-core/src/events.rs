@@ -65,8 +65,9 @@ pub enum AppEvent {
     BrailleKey(u64),
     /// Shortly after an activation: if nothing visibly changed, activate the
     /// row or item around the object instead. Carries the object and the
-    /// (window title, focus key) from before.
-    ActivateCheck(Node, String, u64),
+    /// (window title, focus key) from before, and the check number (0 first,
+    /// 1 the late re-check of a toggle).
+    ActivateCheck(Node, String, u64, u8),
     AgentResult(String),
     Quit,
 }
