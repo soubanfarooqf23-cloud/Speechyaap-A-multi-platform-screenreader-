@@ -163,7 +163,14 @@ impl App {
             let mut warned: Option<String> = None;
             std::thread::sleep(Duration::from_secs(2));
             loop {
-                let other = platform.other_screen_reader();
+                // A second look 6 s later: macOS 27 starts VoiceOver's process for a
+                // few seconds when a system voice first speaks, with VoiceOver off.
+                let other = platform.other_screen_reader().filter(|(name, _)| {
+                    warned.as_deref() == Some(name.as_str()) || {
+                        std::thread::sleep(Duration::from_secs(6));
+                        platform.other_screen_reader().is_some_and(|(again, _)| again == *name)
+                    }
+                });
                 match (&other, &warned) {
                     (Some((name, how)), w) if w.as_deref() != Some(name.as_str()) => {
                         let _ = tx.send(AppEvent::Speak(format!("{name} is also running and takes some keys before Speechyaap. To turn {name} off, {how}.")));
