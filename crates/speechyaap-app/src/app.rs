@@ -1465,7 +1465,12 @@ impl App {
                 self.say(format!("This window shows nothing to screen readers. Press {} to read it with text recognition.", k.spoken()));
             }
         }
-        if buf.items.len() < 5 && self.empty_retries < 6 {
+        // An app that just opened can show only its title-bar buttons for a
+        // moment (Podcasts, Books): a few buttons and nothing to read, right
+        // after the window came up, is not the whole window yet.
+        let early = self.explore && buf.items.len() < 15 && !buf.has_reading_content()
+            && self.last_foreground.is_some_and(|t| t.elapsed() < Duration::from_secs(6));
+        if (buf.items.len() < 5 || early) && self.empty_retries < 6 {
             self.empty_retries += 1;
             let tx = self.tx.clone();
             let _ = std::thread::Builder::new().name("browse-retry".into()).spawn(move || {
