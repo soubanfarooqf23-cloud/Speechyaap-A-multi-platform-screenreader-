@@ -143,7 +143,7 @@ application with the arrow keys"), or for one window with CapsLock+Space.
 
 ## Browse mode (web pages)
 
-When a web page or embedded web view contains reading material, Speechyaap enables browse shortcuts automatically. A window or web view containing only controls keeps its application keys. Tab into an edit field to type, or into a toolbar to use its arrows. Tab back to a link or ordinary page button to resume reading. Jumping to a field with **E** keeps the reading cursor there until you press **Enter** to edit. Single letters jump: **H** heading, **1–6** heading level,
+When a web page or embedded web view contains reading material, Speechyaap enables browse shortcuts automatically. A window or web view containing only controls keeps its application keys. Tab into an edit field to type. Buttons and toggles in toolbars (such as a video call's microphone and camera) stay in browse mode. Tab back to a link or ordinary page button to resume reading. Jumping to a field with **E** keeps the reading cursor there until you press **Enter** to edit. Single letters jump: **H** heading, **1–6** heading level,
 **K** link, **U**/**V** unvisited/visited link, **B** button, **E** edit, **F** form field,
 **X** check box, **C** combo box, **R** radio button, **L** list, **I** list item, **T** table,
 **G** graphic, **D** landmark, **Q** block quote, **S** separator, **M** frame,
@@ -156,6 +156,8 @@ change the type, typing searches, Enter moves there and Space activates. Categor
 tables and frames, as well as headings that contain links. Press **CapsLock+Shift+Space** in browse mode
 to let the current web app receive character shortcuts while arrows continue reading.
 Press it again to restore heading and link shortcuts. Opening a different document restores letter navigation.
+**Enter** or **Space** on a button or toggle presses it without switching to focus mode, also on pages that ignore a screen reader's press (Google Meet's microphone and camera): Speechyaap then presses the key for you.
+When a control changes, you hear it once, with its new label and state ("Turn on microphone, not pressed"). This happens for the control you are on, and for any check box, switch or toggle button on the page that changes state, even when a shortcut changed it while you were elsewhere. Progress bars in the app you are using are read every 10 percent and when they finish. Turn that off under Settings → Browse mode ("Announce progress bars").
 Speechyaap announces containers on entry and exit ("list with 3 items", "out of table",
 "row 2, column 1") and reports control states exposed by the application.
 
