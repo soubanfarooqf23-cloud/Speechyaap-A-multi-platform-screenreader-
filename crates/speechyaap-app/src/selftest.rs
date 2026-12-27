@@ -622,6 +622,24 @@ pub fn run(audible: Option<Box<dyn Synth>>) -> Report {
     *platform.focus.lock().unwrap() = Some(link.clone());
     let s = step(&mut app, cmd(C::NextButton, 0));
     expect("quick nav B", s, &|t| t == "Send message, button");
+    // Pressing a button from browse mode: the focus it gets is not read again.
+    platform.injected.lock().unwrap().clear();
+    step(&mut app, cmd(C::BrowseActivate, 0));
+    std::thread::sleep(Duration::from_millis(650));
+    step(&mut app, AppEvent::KeyActivity);
+    let sendbtn = web.kids.lock().unwrap().iter().find(|n| n.info().name == "Send message").cloned().unwrap();
+    *platform.focus.lock().unwrap() = Some(sendbtn.clone());
+    let s = step(&mut app, AppEvent::Focus(sendbtn.clone()));
+    expect("browse activate: its own focus is not read again", vec![format!("[{}]", s.join(" "))], &|t| t == "[]");
+    // A control in the buffer that is neither focus nor watched: its new name is read.
+    let mute = web.add(node(Role::Button, "Mute"));
+    step(&mut app, cmd(C::BrowseRefresh, 0));
+    mute.info.lock().unwrap().name = "Unmute".into();
+    step(&mut app, AppEvent::NameChanged(mute.clone()));
+    let s = step(&mut app, cmd(C::BrowseBottom, 0));
+    expect("browse buffer item picks up a new name", s, &|t| t.contains("Unmute"));
+    web.kids.lock().unwrap().retain(|k| k.id != mute.id);
+    step(&mut app, cmd(C::BrowseRefresh, 0));
     let s = step(&mut app, cmd(C::ToggleBrowseMode, 0));
     expect("speechyaap+space to focus mode", s, &|t| t == "focus mode");
     expect("explicit focus mode passes Escape to the app", vec![routes("escape", Decision::Pass).to_string()], &|t| t == "true");
@@ -1271,6 +1289,29 @@ pub fn run(audible: Option<Box<dyn Synth>>) -> Report {
     expect("add-on key runs its command", s, &|t| t == "hello from an add-on");
     let _ = std::fs::remove_dir_all(&addon_dir);
     step(&mut app, cmd(C::AddonsReload, 0));
+
+    // ---- App without windows, command-key menu flash, announcement dedupe.
+    step(&mut app, AppEvent::Foreground { window: Some(window.clone()), app: "Calendar".into() });
+    let s = step(&mut app, AppEvent::Foreground { window: None, app: "Calendar".into() });
+    expect("last window closed: app, no windows", s, &|t| t == "Calendar, no windows");
+    let s = step(&mut app, AppEvent::Foreground { window: None, app: "Mail".into() });
+    expect("app without windows: just its name", vec![s.join(" | ")], &|t| t == "Mail");
+    step(&mut app, AppEvent::Foreground { window: Some(window.clone()), app: "Notes".into() });
+    let m1 = node(Role::MenuItem, "Close Window");
+    let m2 = node(Role::MenuItem, "Save");
+    step(&mut app, AppEvent::KeyPassed(g("meta+w")));
+    let s = step(&mut app, AppEvent::Focus(m1.clone()));
+    expect("command key menu flash is not read", vec![format!("[{}]", s.join(" "))], &|t| t == "[]");
+    std::thread::sleep(Duration::from_millis(450));
+    let s = step(&mut app, AppEvent::Focus(m2.clone()));
+    expect("menu focus without a command key is read", s, &|t| t.contains("Save"));
+    let s = step(&mut app, AppEvent::Announcement("Camera is off".into(), Politeness::Polite));
+    expect("announcement is spoken", s, &|t| t.contains("Camera is off"));
+    let s = step(&mut app, AppEvent::Announcement("Camera is off".into(), Politeness::Polite));
+    expect("same announcement twice is spoken once", vec![format!("[{}]", s.join(" "))], &|t| t == "[]");
+    let s = step(&mut app, AppEvent::Announcement("Microphone is on".into(), Politeness::Polite));
+    expect("a different announcement is spoken", s, &|t| t.contains("Microphone is on"));
+    step(&mut app, AppEvent::Foreground { window: Some(window.clone()), app: "Terminal".into() });
 
     let s = step(&mut app, cmd(C::CycleSpeechMode, 0));
     expect("speech mode beeps", s, &|t| t == "speech mode beeps");

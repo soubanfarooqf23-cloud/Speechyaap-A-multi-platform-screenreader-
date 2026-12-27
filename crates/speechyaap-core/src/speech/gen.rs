@@ -197,6 +197,16 @@ mod tests {
     }
 
     #[test]
+    fn toggle_button_is_pressed_not_checked() {
+        let off = NodeInfo::new(Role::ToggleButton, "Camera").with_states(States::CHECKABLE);
+        let t = speak_object(&off, Reason::Focus, &o());
+        assert!(t.contains("not pressed") && !t.contains("checked"), "{t}");
+        let on = NodeInfo::new(Role::ToggleButton, "Camera").with_states(States::CHECKABLE | States::PRESSED);
+        let t = speak_object(&on, Reason::Focus, &o());
+        assert!(t.contains("pressed") && !t.contains("not pressed") && !t.contains("checked"), "{t}");
+    }
+
+    #[test]
     fn edits() {
         let mut e = NodeInfo::new(Role::Edit, "Email").with_states(States::REQUIRED);
         e.placeholder = "you@example.com".into();
