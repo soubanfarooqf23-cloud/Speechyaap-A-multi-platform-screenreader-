@@ -509,7 +509,7 @@ pub fn run(audible: Option<Box<dyn Synth>>) -> Report {
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_millis(2500) {
         if let Ok(e) = rx.recv_timeout(Duration::from_millis(50)) {
-            let check = matches!(&e, AppEvent::ActivateCheck(n, ..) if n.key() == mic.key());
+            let check = matches!(&e, AppEvent::ActivateCheck(n, _, _, 1) if n.key() == mic.key());
             app.handle(e);
             if check {
                 break;
@@ -529,6 +529,72 @@ pub fn run(audible: Option<Box<dyn Synth>>) -> Report {
     expect("watched toggle: label and state in one utterance", s, &|t| t == "Turn on microphone, not pressed");
     let s = step(&mut app, AppEvent::StateChanged(mic.clone()));
     expect("watched toggle: second event stays silent", vec![s.len().to_string()], &|t| t == "0");
+    // Double activation, flooding and per-node before-state.
+    let cam = web.add(node(Role::ToggleButton, "Turn off camera"));
+    cam.info.lock().unwrap().states = States::CHECKABLE | States::PRESSED;
+    let send = web.add(node(Role::Button, "Submit form"));
+    let vol = web.add(node(Role::Slider, "Volume"));
+    vol.info.lock().unwrap().value = "10".into();
+    step(&mut app, AppEvent::Focus(bogus.clone()));
+    step(&mut app, AppEvent::TextChanged(web.clone()));
+    let go_to = |app: &mut App, name: &str, c: C| {
+        step(app, cmd(C::BrowseTop, 0));
+        for _ in 0..12 {
+            if step(app, cmd(c, 0)).iter().any(|t| t.contains(name)) {
+                return true;
+            }
+        }
+        false
+    };
+    // 1c: a pressed button that shows no change is never pressed twice.
+    let found = go_to(&mut app, "Submit form", C::NextButton);
+    platform.injected.lock().unwrap().clear();
+    *platform.focus.lock().unwrap() = Some(send.clone());
+    step(&mut app, cmd(C::BrowseActivate, 0));
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_millis(1200) {
+        if let Ok(e) = rx.recv_timeout(Duration::from_millis(50)) {
+            app.handle(e);
+        }
+    }
+    let inj = platform.injected.lock().unwrap().len();
+    expect("pressed button with no visible change gets no key or click", vec![format!("{} {} {}", found, *send.activated.lock().unwrap(), inj)], &|t| t == "true 1 0");
+    // 1a: two quick toggle presses each keep their own before-state.
+    let f1 = go_to(&mut app, "camera", C::NextButton);
+    *platform.focus.lock().unwrap() = Some(cam.clone());
+    step(&mut app, cmd(C::BrowseActivate, 0));
+    mic.info.lock().unwrap().states.insert(States::PRESSED);
+    let f2 = go_to(&mut app, "microphone", C::NextButton);
+    platform.injected.lock().unwrap().clear();
+    *platform.focus.lock().unwrap() = Some(mic.clone());
+    step(&mut app, cmd(C::BrowseActivate, 0));
+    cam.info.lock().unwrap().states.remove(States::PRESSED);
+    mic.info.lock().unwrap().states.remove(States::PRESSED);
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_millis(1500) {
+        if let Ok(e) = rx.recv_timeout(Duration::from_millis(50)) {
+            app.handle(e);
+        }
+    }
+    let inj = platform.injected.lock().unwrap().len();
+    expect("two quick toggle presses keep their own before-state", vec![format!("{} {} {}", f1, f2, inj)], &|t| t == "true true 0");
+    // 2: a watched slider ticking within a second is spoken once; a state change always.
+    let fv = go_to(&mut app, "Volume", C::NextFormField);
+    let mut spoken = 0;
+    for v in ["11", "12", "13", "14", "15"] {
+        vol.info.lock().unwrap().value = v.into();
+        vol.info.lock().unwrap().name = format!("Volume {v}");
+        spoken += step(&mut app, AppEvent::ValueChanged(vol.clone())).len();
+    }
+    expect("ticking watched slider is spoken once a second", vec![format!("{} {}", fv, spoken)], &|t| t == "true 1");
+    vol.info.lock().unwrap().states.insert(States::UNAVAILABLE);
+    let s = step(&mut app, AppEvent::StateChanged(vol.clone()));
+    expect("state change on a watched slider is spoken at once", vec![s.len().to_string()], &|t| t == "1");
+    for n in [&cam, &send, &vol] {
+        web.kids.lock().unwrap().retain(|k| k.id != n.id);
+    }
+    step(&mut app, AppEvent::Focus(bogus.clone()));
+    step(&mut app, AppEvent::TextChanged(web.clone()));
     // A progress bar of the foreground app, nobody's focus.
     let pb = web.add(node(Role::ProgressBar, "Download"));
     *pb.app.lock().unwrap() = "Notes".into();
@@ -1311,6 +1377,9 @@ pub fn run(audible: Option<Box<dyn Synth>>) -> Report {
     expect("same announcement twice is spoken once", vec![format!("[{}]", s.join(" "))], &|t| t == "[]");
     let s = step(&mut app, AppEvent::Announcement("Microphone is on".into(), Politeness::Polite));
     expect("a different announcement is spoken", s, &|t| t.contains("Microphone is on"));
+    step(&mut app, AppEvent::Announcement("Call ended".into(), Politeness::Assertive));
+    let s = step(&mut app, AppEvent::Announcement("Call ended".into(), Politeness::Assertive));
+    expect("assertive announcement is never deduped", s, &|t| t.contains("Call ended"));
     step(&mut app, AppEvent::Foreground { window: Some(window.clone()), app: "Terminal".into() });
 
     let s = step(&mut app, cmd(C::CycleSpeechMode, 0));

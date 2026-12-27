@@ -54,7 +54,7 @@ fn state_words(info: &NodeInfo) -> Vec<&'static str> {
         }
     }
     if info.role == Role::ToggleButton {
-        out.push(if s.contains(States::PRESSED) { "pressed" } else { "not pressed" });
+        out.push(if s.contains(States::PRESSED) || s.contains(States::CHECKED) { "pressed" } else { "not pressed" });
     }
     for (st, label, _) in s.iter() {
         if label.is_empty() {
@@ -157,6 +157,16 @@ pub fn speak_object(info: &NodeInfo, reason: Reason, opts: &SpeechOptions) -> St
     parts.join(", ")
 }
 
+/// `state_change` for an object of `role`: some platforms report a toggle
+/// button's state as checked, which is still said as pressed.
+pub fn state_change_for(role: Role, old: States, new: States) -> Option<String> {
+    if role != Role::ToggleButton {
+        return state_change(old, new);
+    }
+    let norm = |s: States| if s.contains(States::CHECKED) { let mut n = s; n.remove(States::CHECKED); n | States::PRESSED } else { s };
+    state_change(norm(old), norm(new))
+}
+
 /// Text for a state-change event, e.g. a check box being toggled.
 pub fn state_change(old: States, new: States) -> Option<String> {
     let mut out = vec![];
@@ -253,6 +263,16 @@ mod tests {
         let e = NodeInfo::new(Role::Edit, "Name");
         assert_eq!(speak_object(&e, Reason::Focus, &o()), "Name, edit, blank");
         assert_eq!(speak_object(&e, Reason::Browse, &o()), "Name, edit");
+    }
+
+    #[test]
+    fn toggle_button_checked_is_pressed() {
+        let on = NodeInfo::new(Role::ToggleButton, "Mic").with_states(States::CHECKABLE | States::CHECKED);
+        let t = speak_object(&on, Reason::Focus, &o());
+        assert!(t.contains("pressed") && !t.contains("not pressed") && !t.contains("checked"), "{t}");
+        assert_eq!(state_change_for(Role::ToggleButton, States::empty(), States::CHECKED).as_deref(), Some("pressed"));
+        assert_eq!(state_change_for(Role::ToggleButton, States::CHECKED, States::empty()).as_deref(), Some("not pressed"));
+        assert_eq!(state_change_for(Role::CheckBox, States::empty(), States::CHECKED).as_deref(), Some("checked"));
     }
 
     #[test]

@@ -315,7 +315,16 @@ pub fn focused_app_pid() -> Option<i32> {
         // An app whose last window closed is still the active app, though the
         // system-wide element no longer names it and another app owns the
         // frontmost window: ask AppKit first.
-        None => super::system::frontmost_pid().or_else(super::system::front_window_pid),
+        None => {
+            let (fw, ws) = (super::system::front_window_pid(), super::system::frontmost_pid());
+            match (fw, ws) {
+                (fw, None) => fw,
+                (fw, Some(ws)) if fw.is_none() || fw == Some(ws) => Some(ws),
+                // The workspace's app owns no window: its last one closed.
+                // Otherwise NSWorkspace may be stale off the main thread.
+                (fw, Some(ws)) => if super::system::has_onscreen_window(ws) { fw } else { Some(ws) },
+            }
+        }
     }
 }
 
@@ -439,13 +448,12 @@ pub fn spawn(sink: EventSink, follow_mouse: Arc<AtomicBool>, stop: Arc<AtomicBoo
                     last_focus = None;
                     // Focus vanished: if the app closed its last window (command W),
                     // it is still active with nothing to show. Say so once.
-                    if let Some(pid) = current_pid {
+                    if let Some(pid) = current_pid.filter(|_| had_window) {
                         let app = application(pid);
-                        let has = app.get_element("AXFocusedWindow").is_some();
-                        if had_window && !has {
+                        if app.get_element("AXFocusedWindow").is_none() {
                             let _ = sink.send(AppEvent::Foreground { window: None, app: app.get_string("AXTitle") });
+                            had_window = false;
                         }
-                        had_window = has;
                     }
                 }
             }

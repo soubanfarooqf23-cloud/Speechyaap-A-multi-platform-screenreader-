@@ -22,7 +22,7 @@ use speechyaap_core::keys::{Gesture, Key, Mods};
 use speechyaap_core::model::{Node, NodeInfo, Role, States, TextSnapshot};
 use speechyaap_core::platform::{Earcon, MouseButton, Platform, SyntheticInput};
 use speechyaap_core::router::InputRouter;
-use speechyaap_core::speech::gen::{speak_object, state_change, Reason, SpeechOptions};
+use speechyaap_core::speech::gen::{speak_object, state_change, state_change_for, Reason, SpeechOptions};
 use speechyaap_core::speech::symbols::{char_name, phonetic, process, spell, spell_phonetic};
 use speechyaap_core::speech::{Priority, SpeechManager, SpeechMode};
 use speechyaap_core::text::{ReviewCursor, TextView, Unit};
@@ -147,7 +147,11 @@ pub struct App {
     /// focus value, selected keys) to see whether it did anything.
     dead_check: Option<(Instant, bool, u64, String, Vec<u64>)>,
     /// The activated object before an activation, to see if it did anything.
-    activation_before: Option<(u64, NodeInfo)>,
+    activation_before: std::collections::HashMap<u64, NodeInfo>,
+    /// Keys whose object changed since its activation (see `note_change`).
+    activation_seen: std::collections::HashSet<u64>,
+    /// When a name or value change of an object was last spoken (1 per second).
+    change_spoken: std::collections::HashMap<u64, Instant>,
     /// The object the user is working with (browse cursor, navigator, last
     /// activation) and what it looked like, so its changes are spoken even
     /// when the app focus is elsewhere.
@@ -267,7 +271,9 @@ impl App {
             menu_item: None,
             menu_check: None,
             dead_check: None,
-            activation_before: None,
+            activation_before: Default::default(),
+            activation_seen: Default::default(),
+            change_spoken: Default::default(),
             watched: None,
             last_announcement: None,
             progress: Default::default(),
@@ -684,10 +690,12 @@ impl App {
             AppEvent::Announcement(_, _) if self.own_console => {}
             AppEvent::Announcement(text, pol) => {
                 // Chrome reports a live region twice when it is created and filled.
-                if self.last_announcement.as_ref().is_some_and(|(t, at)| *t == text && at.elapsed() < Duration::from_millis(1500)) {
-                    return;
+                if pol == Politeness::Polite {
+                    if self.last_announcement.as_ref().is_some_and(|(t, at)| *t == text && at.elapsed() < Duration::from_millis(1000)) {
+                        return;
+                    }
+                    self.last_announcement = Some((text.clone(), Instant::now()));
                 }
-                self.last_announcement = Some((text.clone(), Instant::now()));
                 self.remember_message(&text);
                 match pol {
                     Politeness::Assertive => {
@@ -784,7 +792,7 @@ impl App {
             }
             AppEvent::Speak(t) | AppEvent::AgentResult(t) => self.say(t),
             AppEvent::Addon(i) => self.run_addon(i),
-            AppEvent::ActivateCheck(n, t, f) => self.on_activate_check(n, t, f),
+            AppEvent::ActivateCheck(n, t, f, s) => self.on_activate_check(n, t, f, s),
             AppEvent::BrailleKey(k) => self.braille_key(k),
             AppEvent::FindText(t) => {
                 self.find_text = t;
@@ -1462,7 +1470,7 @@ impl App {
                 let _ = tx.send(AppEvent::Command { cmd: Command::BrowseRefresh, repeat: 1000 });
             });
         }
-        let mut buf = Arc::try_unwrap(buf).unwrap_or_else(|a| BrowseBuffer { items: a.items.clone(), pos: a.pos, col: 0, title: a.title.clone(), truncated: a.truncated, app: false });
+        let mut buf = Arc::try_unwrap(buf).unwrap_or_else(|a| BrowseBuffer { items: a.items.clone(), pos: a.pos, col: 0, title: a.title.clone(), truncated: a.truncated, app: false, index: a.index.clone() });
         buf.app = self.explore;
         let old_title = self.browse.as_ref().map(|b| b.title.clone());
         if !self.explore && old_title.as_ref().is_some_and(|t| *t != buf.title && !buf.title.is_empty()) {
@@ -1582,19 +1590,58 @@ impl App {
     fn sync_browse_item(&mut self, node: &Node) {
         let key = node.key();
         let Some(i) = self.browse.as_ref().and_then(|b| b.find_node(key)) else { return };
-        let info = node.info();
-        if info.role.is_editable_text() || matches!(info.role, Role::StaticText | Role::Terminal) {
+        let role = node.role();
+        if role.is_editable_text() || matches!(role, Role::StaticText | Role::Terminal) {
             return;
         }
-        if let Some(b) = self.browse.as_mut() {
-            b.items[i].info = info;
+        let info = node.info();
+        if info.role.is_editable_text() {
+            return;
+        }
+        let old = self.browse.as_mut().filter(|b| i < b.items.len()).map(|b| std::mem::replace(&mut b.items[i].info, info.clone()));
+        if let Some(old) = old {
+            self.note_change(key, &old, &info);
         }
     }
 
     /// Starts watching `node` for changes (see `watched`).
     fn watch(&mut self, node: &Node) {
         let info = node.info();
-        self.watched = Some((node.clone(), info));
+        self.watch_info(node, info);
+    }
+
+    /// `watch` with the info already at hand. Only controls whose state or
+    /// label the user cares about; never text or containers.
+    fn watch_info(&mut self, node: &Node, info: NodeInfo) {
+        if is_watchable(info.role) {
+            self.watched = Some((node.clone(), info));
+        }
+    }
+
+    /// Remember that `key` changed (ignoring focus), for `on_activate_check`.
+    fn note_change(&mut self, key: u64, old: &NodeInfo, new: &NodeInfo) {
+        let strip = |i: &NodeInfo| { let mut i = i.clone(); i.states.remove(States::FOCUSED); i };
+        if strip(old) != strip(new) {
+            if self.activation_seen.len() >= 64 {
+                self.activation_seen.clear();
+            }
+            self.activation_seen.insert(key);
+        }
+    }
+
+    /// Speaks what changed on `key`: state changes at once, name or value
+    /// changes at most once a second (a ticking label must not flood).
+    fn speak_change(&mut self, key: u64, old: &NodeInfo, new: &NodeInfo) {
+        let Some(t) = self.change_text(old, new) else { return };
+        let state = state_change_for(new.role, old.states, new.states).is_some();
+        if !state && self.change_spoken.get(&key).is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        if self.change_spoken.len() >= 64 {
+            self.change_spoken.clear();
+        }
+        self.change_spoken.insert(key, Instant::now());
+        self.say_now(t);
     }
 
     /// One utterance for what differs between two looks at an object: a new
@@ -1610,7 +1657,7 @@ impl App {
                 parts.push(n);
             }
         }
-        if let Some(t) = state_change(old.states, new.states) {
+        if let Some(t) = state_change_for(new.role, old.states, new.states) {
             parts.push(t);
         }
         let valued = matches!(new.role, Role::Slider | Role::ProgressBar | Role::SpinButton | Role::ComboBox) || !new.value.is_empty();
@@ -1627,8 +1674,11 @@ impl App {
         if !is_toggle_role(info.role) {
             return false;
         }
-        if let Some(t) = self.change_text(&self.focus_info, &info) {
-            self.say_now(t);
+        let (key, old) = (node.key(), self.focus_info.clone());
+        self.note_change(key, &old, &info);
+        self.speak_change(key, &old, &info);
+        if self.watched.as_ref().is_some_and(|(w, _)| w.key() == key) {
+            self.watched = Some((node.clone(), info.clone()));
         }
         self.focus_info = info;
         true
@@ -1639,23 +1689,27 @@ impl App {
     fn on_watched_change(&mut self, node: &Node) -> bool {
         let key = node.key();
         let Some(old) = self.watched.as_ref().filter(|(w, _)| w.key() == key).map(|(_, i)| i.clone()) else { return false };
+        if old.role == Role::ProgressBar {
+            return false;
+        }
         let new = node.info();
-        let t = self.change_text(&old, &new);
+        self.note_change(key, &old, &new);
         self.watched = Some((node.clone(), new.clone()));
         if let Some(b) = self.browse.as_mut() {
             if let Some(i) = b.find_node(key) {
-                b.items[i].info = new;
+                b.items[i].info = new.clone();
             }
         }
-        if let Some(t) = t {
-            self.say_now(t);
-        }
+        self.speak_change(key, &old, &new);
         true
     }
 
     /// Progress bars of the foreground app, every 10% (at most every 2 s).
     fn on_background_progress(&mut self, node: &Node) {
         if !self.cfg.general.announce_progress_bars {
+            return;
+        }
+        if node.role() != Role::ProgressBar {
             return;
         }
         let info = node.info();
@@ -2723,7 +2777,7 @@ impl App {
                 self.answer(if t.is_empty() { "blank".to_string() } else { t });
                 self.braille_show(&object_region(&info), None);
                 self.load_review_from(&n, &info);
-                self.watched = Some((n.clone(), info));
+                self.watch_info(&n, info);
                 self.navigator = Some(n);
             }
             None => self.answer(none_msg.to_string()),
@@ -2885,8 +2939,14 @@ impl App {
     fn activate_checked(&mut self, node: &Node, role: Role) {
         let before_title = self.platform.foreground_window().map(|w| w.info().name).unwrap_or_default();
         let before_focus = self.platform.focused().map(|f| f.key()).unwrap_or(0);
-        self.activation_before = Some((node.key(), node.info()));
-        self.watch(node);
+        let key = node.key();
+        let before_info = node.info();
+        if self.activation_before.len() >= 16 && !self.activation_before.contains_key(&key) {
+            self.activation_before.clear();
+        }
+        self.activation_seen.remove(&key);
+        self.watch_info(node, before_info.clone());
+        self.activation_before.insert(key, before_info);
         if !node.activate() {
             if let Some(b) = node.info().bounds {
                 let (x, y) = b.center();
@@ -2901,11 +2961,11 @@ impl App {
         let (tx, n) = (self.tx.clone(), node.clone());
         let _ = std::thread::Builder::new().name("activate-check".into()).spawn(move || {
             std::thread::sleep(Duration::from_millis(500));
-            let _ = tx.send(AppEvent::ActivateCheck(n, before_title, before_focus));
+            let _ = tx.send(AppEvent::ActivateCheck(n, before_title, before_focus, 0));
         });
     }
 
-    fn on_activate_check(&mut self, node: Node, before_title: String, before_focus: u64) {
+    fn on_activate_check(&mut self, node: Node, before_title: String, before_focus: u64, stage: u8) {
         let title = self.platform.foreground_window().map(|w| w.info().name).unwrap_or_default();
         let focus = self.platform.focused().map(|f| f.key()).unwrap_or(0);
         // Apps that send no change event: announce the difference now.
@@ -2915,7 +2975,9 @@ impl App {
             self.on_watched_change(&node);
         }
         let now = node.info();
-        let before = self.activation_before.take_if(|(k, _)| *k == node.key()).map(|(_, b)| b);
+        let key = node.key();
+        let before = if stage == 0 { self.activation_before.get(&key).cloned() } else { self.activation_before.remove(&key) };
+        let seen = self.activation_seen.contains(&key);
         let selected = now.states.contains(States::SELECTED);
         // Focus moving onto the object (Speechyaap put it there) is not an effect.
         let strip = |i: &NodeInfo| { let mut i = i.clone(); i.states.remove(States::FOCUSED); i };
@@ -2927,13 +2989,32 @@ impl App {
         // A menu or popup that opened is an effect too.
         let menu_open = self.router.native_menu.load(Ordering::Relaxed) || !self.open_menus.is_empty();
         let moved = focus != before_focus && focus != node.key();
-        if title != before_title || moved || selected || changed || menu_open {
+        if title != before_title || moved || selected || changed || seen || menu_open {
+            self.activation_before.remove(&key);
+            self.activation_seen.remove(&key);
             return;
         }
         // Web apps (Meet) ignore the accessibility press and listen for real
-        // keys: do what the keyboard user does.
-        let toggle = is_toggle_role(now.role) && now.role != Role::Button;
-        if (toggle || self.router.in_document.load(Ordering::Relaxed)) && self.press_key_on(&node, if toggle { "space" } else { "enter" }) {
+        // keys: do what the keyboard user does, once a slow app has had time
+        // to show the change (a second press would toggle it back).
+        let toggle = matches!(now.role, Role::CheckBox | Role::RadioButton | Role::Switch | Role::ToggleButton);
+        if toggle && stage == 0 {
+            let (tx, n) = (self.tx.clone(), node.clone());
+            let _ = std::thread::Builder::new().name("activate-check".into()).spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                let _ = tx.send(AppEvent::ActivateCheck(n, before_title, before_focus, 1));
+            });
+            return;
+        }
+        self.activation_before.remove(&key);
+        self.activation_seen.remove(&key);
+        if toggle {
+            if self.press_key_on(&node, "space") {
+                return;
+            }
+        } else if now.role == Role::Button && !self.explore {
+            // The press was accepted; many buttons (Send, Add to cart) change
+            // nothing visible and must never run twice.
             return;
         }
         // Nothing changed: select the row / item around it (a whole row
@@ -3061,7 +3142,7 @@ impl App {
             let t = it.info.display_text().to_string();
             self.review.load(n.key(), t, 0);
             // The buffer already knows the object: no extra round trip per arrow.
-            self.watched = Some((n.clone(), it.info.clone()));
+            self.watch_info(&n, it.info.clone());
             self.navigator = Some(n);
         }
     }
@@ -3449,6 +3530,14 @@ pub fn is_file_manager(app: &str) -> bool {
     matches!(
         a.as_str(),
         "finder" | "explorer" | "explorer.exe" | "file explorer" | "files" | "nautilus" | "org.gnome.nautilus" | "dolphin" | "thunar" | "nemo" | "caja" | "pcmanfm" | "pcmanfm-qt"
+    )
+}
+
+/// Controls whose changes are followed while the user works with them.
+fn is_watchable(role: Role) -> bool {
+    matches!(
+        role,
+        Role::CheckBox | Role::RadioButton | Role::Switch | Role::ToggleButton | Role::Button | Role::Slider | Role::ComboBox | Role::SpinButton | Role::Tab | Role::MenuButton
     )
 }
 

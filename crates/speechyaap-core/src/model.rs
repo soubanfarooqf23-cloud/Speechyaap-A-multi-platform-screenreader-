@@ -479,6 +479,10 @@ pub trait Accessible: Send + Sync + fmt::Debug {
     /// Stable identity for equality (CFHash, UIA runtime id, D-Bus path hash).
     fn key(&self) -> u64;
     fn info(&self) -> NodeInfo;
+    /// Just the role: platforms override this with a cheaper fetch.
+    fn role(&self) -> Role {
+        self.info().role
+    }
     fn parent(&self) -> Option<Node>;
     fn children(&self) -> Vec<Node>;
     fn child_count(&self) -> usize {
